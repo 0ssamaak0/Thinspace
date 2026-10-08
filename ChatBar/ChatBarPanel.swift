@@ -46,7 +46,10 @@ final class ChatBarPanel: NSPanel, NSWindowDelegate {
     private var expandedHeight: CGFloat {
         let screenHeight = currentScreen?.visibleFrame.height ?? 800
         let contentHeight = max(
-            screenHeight * Constants.expandedScreenRatio,
+            min(
+                screenHeight * Constants.expandedScreenRatio,
+                Constants.maxAutomaticExpandedHeight
+            ),
             initialContentSize.height
         )
         return contentHeight + Constants.chromeExpansion
@@ -695,6 +698,7 @@ extension ChatBarPanel {
             }
         }
         static let expandedScreenRatio: CGFloat = 0.7
+        static let maxAutomaticExpandedHeight: CGFloat = 600
         static let showDuration: TimeInterval = 0.16
         static let hideDuration: TimeInterval = 0.12
         static let reducedMotionDuration: TimeInterval = 0.08
