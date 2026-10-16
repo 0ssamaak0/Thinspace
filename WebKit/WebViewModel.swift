@@ -8,6 +8,27 @@ import Foundation
 import Observation
 import WebKit
 
+/// Measures continuous time out of view, using a monotonic clock. Time spent
+/// reading or typing in a visible page must never count toward suspension.
+struct BackgroundSessionCountdown {
+    static let timeout: TimeInterval = 15 * 60
+    private var hiddenSince: TimeInterval?
+
+    mutating func reset() {
+        hiddenSince = nil
+    }
+
+    mutating func remainingTime(isVisible: Bool, now: TimeInterval) -> TimeInterval? {
+        if isVisible {
+            hiddenSince = nil
+            return nil
+        }
+        let start = hiddenSince ?? now
+        hiddenSince = start
+        return max(0, Self.timeout - (now - start))
+    }
+}
+
 final class ConsoleLogHandler: NSObject, WKScriptMessageHandler {
     func userContentController(
         _ userContentController: WKUserContentController,
@@ -59,11 +80,6 @@ final class PrivateChatStateHandler: NSObject, WKScriptMessageHandler {
 @MainActor
 @Observable
 final class WebViewModel {
-    /// Five minutes trades more cold summons — a full provider page reload —
-    /// for not keeping a page that can reach a gigabyte resident while nothing
-    /// is on screen. A visible window never suspends, whatever this value.
-    private static let inactivityTimeout: TimeInterval = 5 * 60
-
     /// Stable identity for the provider's persistent WebKit store. Internal so
     /// the app's tests can verify separation without exposing storage publicly.
     /// A `switch` rather than a lookup table so adding a provider fails to
@@ -106,7 +122,7 @@ final class WebViewModel {
     private var loadingObserver: NSKeyValueObservation?
     private var inactivityTimer: Timer?
     private var occlusionObserver: NSObjectProtocol?
-    private var lastActivity = Date()
+    private var backgroundCountdown = BackgroundSessionCountdown()
     private var suspendedURL: URL?
     private var pendingPrivateChatProvider: LLMProvider?
 
@@ -436,21 +452,37 @@ final class WebViewModel {
     // MARK: - Inactivity suspension
 
     func resetInactivityTimer() {
-        lastActivity = Date()
+        backgroundCountdown.reset()
+        updateSessionVisibility()
+    }
+
+    /// Called on visibility changes as well as timer expiry. Repeated hidden
+    /// notifications preserve the deadline; returning to view cancels it.
+    func updateSessionVisibility() {
         inactivityTimer?.invalidate()
+        inactivityTimer = nil
+        guard !isSuspended else { return }
+        guard let remaining = backgroundCountdown.remainingTime(
+            isVisible: hasObservableWindow,
+            now: ProcessInfo.processInfo.systemUptime
+        ) else { return }
+        guard remaining > 0 else {
+            suspend()
+            onDidSuspend?()
+            return
+        }
         inactivityTimer = Timer.scheduledTimer(
-            withTimeInterval: Self.inactivityTimeout,
+            withTimeInterval: remaining,
             repeats: false
         ) { [weak self] _ in
             DispatchQueue.main.async {
-                self?.suspendIfInactive()
+                self?.updateSessionVisibility()
             }
         }
     }
 
-    /// The app becoming fully occluded is the moment suspension is worth
-    /// re-checking, so an already-idle session is released then instead of
-    /// waiting out the remainder of a timer that would only fire later.
+    /// Start the countdown when the app leaves view, and restore a suspended
+    /// page when uncovered, including returns that bypass the Dock/hotkey.
     private func observeOcclusionChanges() {
         occlusionObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeOcclusionStateNotification,
@@ -460,7 +492,12 @@ final class WebViewModel {
             // Delivered on the main queue; assumeIsolated keeps the call
             // synchronous instead of deferring it a turn through a Task.
             MainActor.assumeIsolated {
-                self?.suspendIfInactive()
+                guard let self else { return }
+                if self.hasObservableWindow {
+                    self.resumeIfSuspended()
+                } else {
+                    self.updateSessionVisibility()
+                }
             }
         }
     }
@@ -469,33 +506,14 @@ final class WebViewModel {
     /// while it sits behind another app, on another Space, or under Hide.
     /// Occlusion state is what actually reflects whether the page can be seen.
     private var hasObservableWindow: Bool {
-        NSApp.windows.contains {
+        // The shared model can initialize before SwiftUI creates NSApplication.
+        guard let app = NSApp else { return false }
+        return app.windows.contains {
             $0.isVisible
                 && !$0.isMiniaturized
                 && $0.level <= .floating
                 && $0.occlusionState.contains(.visible)
         }
-    }
-
-    private func suspendIfInactive() {
-        guard !isSuspended else { return }
-        guard Date().timeIntervalSince(lastActivity) >= Self.inactivityTimeout else { return }
-        guard !hasObservableWindow else {
-            resetInactivityTimer()
-            return
-        }
-        suspend()
-        onDidSuspend?()
-    }
-
-    /// Releases the session when the launch configuration leaves no window on
-    /// screen, so a login-item launch does not keep a provider page resident.
-    /// Called from AppDelegate only after the main window is provably ordered
-    /// out; `hasObservableWindow` re-verifies nothing is on screen.
-    func suspendForHiddenLaunch() {
-        guard !isSuspended, !hasObservableWindow else { return }
-        suspend()
-        suspendedURL = nil   // resume must land on homeURL, as a visible launch does
     }
 
     private func suspend() {
@@ -513,9 +531,12 @@ final class WebViewModel {
     }
 
     func resumeIfSuspended() {
-        resetInactivityTimer()
-        guard isSuspended else { return }
+        guard isSuspended else {
+            resetInactivityTimer()
+            return
+        }
         isSuspended = false
+        resetInactivityTimer()
         let restoredURL = suspendedURL ?? adapter.homeURL
         suspendedURL = nil
         resetNavigationState(loading: true)
@@ -769,9 +790,6 @@ final class WebViewModel {
             [weak self] webView, _ in
             DispatchQueue.main.async {
                 guard let self, webView === self.wkWebView, let url = webView.url else { return }
-                if url.absoluteString != "about:blank" && !self.isSuspended {
-                    self.resetInactivityTimer()
-                }
                 let atHome = self.adapter.isHomeSurface(url)
                 if atHome != self.isAtHome { self.isAtHome = atHome }
                 let canGoBack = !atHome && webView.canGoBack

@@ -67,9 +67,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         ) {
             MainActor.assumeIsolated {
                 AppCoordinator.mainWindow()?.orderOut(nil)
-                // A login-item launch has already started loading a provider
-                // page nobody will see; release it now that the window is out.
-                AppCoordinator.shared.webViewModel.suspendForHiddenLaunch()
+                // Let the preload finish so the first summon is ready. Hidden
+                // launches use the same background grace period as other hides.
+                AppCoordinator.shared.webViewModel.updateSessionVisibility()
             }
         }
     }

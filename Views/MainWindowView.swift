@@ -13,14 +13,14 @@ struct MainWindowView: View {
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
-        ZStack {
+        ZStack(alignment: .topTrailing) {
             BrowserWebView(webViewModel: coordinator.webViewModel)
 
             if coordinator.webViewModel.isLoading {
                 ProgressView()
-                    .controlSize(.large)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(.background)
+                    .controlSize(.small)
+                    .padding(12)
+                    .allowsHitTesting(false)
             }
         }
         // The stack itself respects the safe area, so the provider page starts

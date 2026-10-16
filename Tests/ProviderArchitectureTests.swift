@@ -11,6 +11,41 @@ import WebKit
 import XCTest
 @testable import Thinspace
 
+final class BackgroundSessionCountdownTests: XCTestCase {
+    func testTimeSpentVisibleDoesNotShortenTheBackgroundGracePeriod() {
+        var countdown = BackgroundSessionCountdown()
+        XCTAssertNil(countdown.remainingTime(isVisible: true, now: 0))
+        // Read a page for twenty minutes, then switch away for three minutes.
+        XCTAssertEqual(countdown.remainingTime(isVisible: false, now: 1200), 900)
+        XCTAssertEqual(countdown.remainingTime(isVisible: false, now: 1380), 720)
+    }
+
+    func testRepeatedHiddenNotificationsDoNotExtendTheDeadline() {
+        var countdown = BackgroundSessionCountdown()
+        XCTAssertEqual(countdown.remainingTime(isVisible: false, now: 0), 900)
+        XCTAssertEqual(countdown.remainingTime(isVisible: false, now: 600), 300)
+        XCTAssertEqual(countdown.remainingTime(isVisible: false, now: 900), 0)
+        XCTAssertEqual(countdown.remainingTime(isVisible: false, now: 1000), 0)
+    }
+
+    func testReturningToViewStartsAFreshGracePeriodOnTheNextHide() {
+        var countdown = BackgroundSessionCountdown()
+        _ = countdown.remainingTime(isVisible: false, now: 0)
+        XCTAssertNil(countdown.remainingTime(isVisible: true, now: 899))
+        XCTAssertEqual(countdown.remainingTime(isVisible: false, now: 1000), 900)
+        XCTAssertEqual(countdown.remainingTime(isVisible: false, now: 1180), 720)
+    }
+
+    func testExplicitResumeResetsAnExpiredCountdown() {
+        var countdown = BackgroundSessionCountdown()
+        _ = countdown.remainingTime(isVisible: false, now: 0)
+        XCTAssertEqual(countdown.remainingTime(isVisible: false, now: 900), 0)
+        countdown.reset()
+        // A summon can resume before its window has been ordered on screen.
+        XCTAssertEqual(countdown.remainingTime(isVisible: false, now: 950), 900)
+    }
+}
+
 private class RecordingWebView: WKWebView {
     private(set) var evaluatedScripts: [String] = []
     private(set) var loadedRequests: [URLRequest] = []
