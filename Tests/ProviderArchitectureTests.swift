@@ -165,13 +165,18 @@ final class ChatBarPresentationTests: XCTestCase {
         )
     }
 
-    func testGlassChromeAndSwipeAnimationsStayRestrained() {
+    func testGlassChromeAndSpringAnimationsStayRestrained() {
         XCTAssertEqual(ChatBarPanel.Constants.glassRimWidth, 10)
         XCTAssertEqual(ChatBarPanel.Constants.chromeExpansion, 20)
         XCTAssertEqual(ChatBarPanel.Constants.innerCornerRadius, 20)
-        XCTAssertLessThanOrEqual(ChatBarPanel.Constants.showDuration, 0.16)
-        XCTAssertLessThanOrEqual(ChatBarPanel.Constants.hideDuration, 0.12)
-        XCTAssertLessThanOrEqual(ChatBarPanel.Constants.verticalMotionOffset, 20)
+        XCTAssertLessThanOrEqual(ChatBarPanel.Constants.showOpacityDuration, 0.14)
+        XCTAssertLessThanOrEqual(ChatBarPanel.Constants.hideDuration, 0.15)
+        XCTAssertLessThanOrEqual(
+            ChatBarPanel.Constants.hideOpacityDuration,
+            ChatBarPanel.Constants.hideDuration
+        )
+        XCTAssertLessThanOrEqual(ChatBarPanel.Constants.reducedMotionShowDuration, 0.12)
+        XCTAssertLessThanOrEqual(ChatBarPanel.Constants.reducedMotionHideDuration, 0.10)
         XCTAssertEqual(
             ChatBarPanel.Constants.privateChatTintColor.alphaComponent,
             0.50,
@@ -190,9 +195,86 @@ final class ChatBarPresentationTests: XCTestCase {
         }
     }
 
-    func testWindowFrameIsAnimatableButFrameOriginIsNot() {
-        XCTAssertNotNil(NSWindow.defaultAnimation(forKey: "frame"))
-        XCTAssertNil(NSWindow.defaultAnimation(forKey: "frameOrigin"))
+    func testShowSpringsAreCriticallyDampedWithoutOvershoot() {
+        let mass = ChatBarPanel.Constants.springMass
+
+        let glassOmega = sqrt(ChatBarPanel.Constants.showSpringStiffness / mass)
+        let glassZeta = ChatBarPanel.Constants.showSpringDamping / (2 * mass * glassOmega)
+        XCTAssertGreaterThanOrEqual(glassZeta, 1.0)
+        XCTAssertLessThan(ChatBarPanel.Constants.showSpringInitialVelocity, glassOmega)
+
+        let contentOmega = sqrt(ChatBarPanel.Constants.contentSpringStiffness / mass)
+        let contentZeta = ChatBarPanel.Constants.contentSpringDamping / (2 * mass * contentOmega)
+        XCTAssertGreaterThanOrEqual(contentZeta, 1.0)
+        XCTAssertLessThan(ChatBarPanel.Constants.contentSpringInitialVelocity, contentOmega)
+    }
+
+    func testPivotedScaleTransformStaysInsideWindowBoundsAcrossSizes() {
+        let sizes = [
+            CGSize(width: 320, height: 170),
+            CGSize(width: 520, height: 220),
+            CGSize(width: 520, height: 620)
+        ]
+        let anchors = [
+            CGPoint(x: 0, y: 0),
+            CGPoint(x: 0.5, y: 0.5)
+        ]
+
+        for size in sizes {
+            let bounds = CGRect(origin: .zero, size: size)
+            let scaleY = ChatBarPanel.adaptiveVerticalScale(
+                forHeight: size.height,
+                travel: ChatBarPanel.Constants.showVerticalTravel
+            )
+            XCTAssertGreaterThanOrEqual(scaleY, ChatBarPanel.Constants.minVerticalScale)
+            XCTAssertLessThanOrEqual(scaleY, ChatBarPanel.Constants.maxVerticalScale)
+
+            for anchor in anchors {
+                let transform = ChatBarPanel.pivotedScaleTransform(
+                    bounds: bounds,
+                    anchorPoint: anchor,
+                    scaleX: ChatBarPanel.Constants.showHorizontalScale,
+                    scaleY: scaleY,
+                    pivot: ChatBarPanel.Constants.animationPivot
+                )
+                let affine = CATransform3DGetAffineTransform(transform)
+                let anchorOffset = CGPoint(
+                    x: anchor.x * size.width,
+                    y: anchor.y * size.height
+                )
+
+                let corners = [
+                    CGPoint(x: 0, y: 0),
+                    CGPoint(x: size.width, y: 0),
+                    CGPoint(x: 0, y: size.height),
+                    CGPoint(x: size.width, y: size.height)
+                ]
+
+                for corner in corners {
+                    let relative = CGPoint(
+                        x: corner.x - anchorOffset.x,
+                        y: corner.y - anchorOffset.y
+                    )
+                    let transformed = relative.applying(affine)
+                    let mapped = CGPoint(
+                        x: transformed.x + anchorOffset.x,
+                        y: transformed.y + anchorOffset.y
+                    )
+                    XCTAssertGreaterThanOrEqual(mapped.x, -0.001)
+                    XCTAssertLessThanOrEqual(mapped.x, size.width + 0.001)
+                    XCTAssertGreaterThanOrEqual(mapped.y, -0.001)
+                    XCTAssertLessThanOrEqual(mapped.y, size.height + 0.001)
+                }
+
+                // Top edge starts lower than final height so the panel blooms upward.
+                let topRelative = CGPoint(
+                    x: size.width * 0.5 - anchorOffset.x,
+                    y: size.height - anchorOffset.y
+                )
+                let mappedTopY = topRelative.applying(affine).y + anchorOffset.y
+                XCTAssertLessThan(mappedTopY, size.height - 10)
+            }
+        }
     }
 
     func testGlassChromeGrowsOutsideThePersistedContentBox() {

@@ -65,7 +65,9 @@ final class ChatBarPanel: NSPanel, NSWindowDelegate {
     private var sizeSaveWork: DispatchWorkItem?
     private var clickOutsideMonitor: Any?
     private weak var webViewModel: WebViewModel?
+    private weak var hostedContentView: NSView?
     private var glassEffectView: ChatBarGlassEffectView?
+    private var hasCompletedInitialPresentation = false
     private let onRequestDismiss: () -> Void
 
     init(
@@ -90,8 +92,15 @@ final class ChatBarPanel: NSPanel, NSWindowDelegate {
             defer: false
         )
 
-        let glassView = ChatBarGlassEffectView(frame: contentLayoutRect)
+        let animationContainer = NSView(frame: contentLayoutRect)
+        animationContainer.wantsLayer = true
+        animationContainer.layer?.masksToBounds = false
+        animationContainer.autoresizingMask = [.width, .height]
+
+        let glassView = ChatBarGlassEffectView(frame: animationContainer.bounds)
+        glassView.autoresizingMask = [.width, .height]
         glassEffectView = glassView
+
         let contentContainer = NSView(frame: glassView.bounds)
         hostedContentView.frame = contentContainer.bounds.insetBy(
             dx: Constants.glassRimWidth,
@@ -102,10 +111,11 @@ final class ChatBarPanel: NSPanel, NSWindowDelegate {
         hostedContentView.layer?.cornerRadius = Constants.innerCornerRadius
         hostedContentView.layer?.cornerCurve = .continuous
         hostedContentView.layer?.masksToBounds = true
+        self.hostedContentView = hostedContentView
         contentContainer.addSubview(hostedContentView)
         glassView.contentView = contentContainer
-        glassView.autoresizingMask = [.width, .height]
-        self.contentView = glassView
+        animationContainer.addSubview(glassView)
+        self.contentView = animationContainer
         delegate = self
 
         configureWindow()
@@ -273,8 +283,13 @@ final class ChatBarPanel: NSPanel, NSWindowDelegate {
     /// re-persisting the origin.
     private func setPresentationContentOrigin(_ origin: NSPoint) {
         positionSaveWork?.cancel()
+        let targetOrigin = Self.panelOrigin(forContentOrigin: origin)
+        guard frame.origin != targetOrigin else {
+            presentationFrame = frame
+            return
+        }
         isProgrammaticTransition = true
-        setFrameOrigin(Self.panelOrigin(forContentOrigin: origin))
+        setFrameOrigin(targetOrigin)
         presentationFrame = frame
         isProgrammaticTransition = false
     }
@@ -331,7 +346,6 @@ final class ChatBarPanel: NSPanel, NSWindowDelegate {
 
     func presentAnimated() {
         presentationGeneration += 1
-        let generation = presentationGeneration
 
         if presentationState == .visible, isVisible {
             makeKeyAndOrderFront(nil)
@@ -346,63 +360,55 @@ final class ChatBarPanel: NSPanel, NSWindowDelegate {
 
         let finalFrame = presentationFrame ?? frame
         presentationFrame = finalFrame
-        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        let offset = reduceMotion ? 0 : Constants.verticalMotionOffset
-        let effectiveDuration = reduceMotion
-            ? Constants.reducedMotionDuration
-            : Constants.showDuration
-        let initialFrame = finalFrame.offsetBy(dx: 0, dy: -offset)
+
+        // Keep the window frame stationary at its final resting rect so the
+        // appear transition never invokes NSWindow frame-animation IPC or
+        // forces NSGlassEffectView to resample screen bounds every tick.
+        if frame != finalFrame {
+            setFrame(finalFrame, display: false)
+        }
+
+        let needsTransparentStaging = !wasVisible && (
+            !hasCompletedInitialPresentation
+                || webViewModel?.wkWebView.window !== self
+                || contentView?.needsLayout == true
+        )
 
         if !wasVisible {
-            setFrame(initialFrame, display: false)
+            resetAnimationLayers()
             alphaValue = 0
         }
-        // Staged while still fully transparent. Becoming key hands the shared
-        // WKWebView to this panel's host; the forced layout builds a freshly
-        // created panel's SwiftUI content, whose host attaches the WebView on
-        // arrival; the flush commits that first frame. All of it used to run
-        // after the fade had started and ate its first frames. It is the same
-        // pass the end of the run-loop turn would make, only done earlier.
+
         makeKeyAndOrderFront(nil)
-        layoutIfNeeded()
-        displayIfNeeded()
-        CATransaction.flush()
 
-        // The fade itself starts a turn later, so it never shares a frame with
-        // the staging above. Keyed to the state rather than the generation: a
-        // size reset in the gap also bumps the generation, and cancelling on
-        // that would strand an ordered-in, fully transparent panel. A
-        // dismissal in the gap moves the state off `.showing`.
-        DispatchQueue.main.async { [weak self] in
-            guard let self, self.presentationState == .showing, self.isVisible else {
-                return
-            }
+        if needsTransparentStaging {
+            // Cold panel or freshly reparented WKWebView: build SwiftUI layout
+            // and attach the shared WebView while still transparent so those
+            // passes never eat the opening frames of the GPU spring animation.
+            layoutIfNeeded()
+            displayIfNeeded()
+            CATransaction.flush()
+            hasCompletedInitialPresentation = true
 
-            NSAnimationContext.runAnimationGroup { context in
-                context.duration = effectiveDuration
-                context.timingFunction = CAMediaTimingFunction(name: .easeOut)
-                // NSWindow provides an implicit animation for `frame`, but not
-                // for `frameOrigin`. Keeping the size unchanged still makes this
-                // a position-only compositor move.
-                self.animator().setFrame(finalFrame, display: true)
-                self.animator().alphaValue = 1
-            } completionHandler: { [weak self] in
-                MainActor.assumeIsolated {
-                    guard let self,
-                          generation == self.presentationGeneration else { return }
-
-                    self.setFrame(finalFrame, display: false)
-                    self.alphaValue = 1
-                    self.presentationFrame = finalFrame
-                    self.isProgrammaticTransition = false
-                    self.presentationState = .visible
-
-                    if self.pendingConversationExpansion {
-                        self.pendingConversationExpansion = false
-                        self.expandToNormalSize()
-                    }
+            // Keyed to state rather than the outer generation: a size reset in
+            // the gap also bumps generation, and cancelling on that would
+            // strand an ordered-in, fully transparent panel. A dismissal moves
+            // the state off `.showing`.
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.presentationState == .showing, self.isVisible else {
+                    return
                 }
+                self.runShowTransition(
+                    finalFrame: finalFrame,
+                    fromLivePresentation: false
+                )
             }
+        } else {
+            hasCompletedInitialPresentation = true
+            runShowTransition(
+                finalFrame: finalFrame,
+                fromLivePresentation: wasVisible
+            )
         }
     }
 
@@ -414,7 +420,9 @@ final class ChatBarPanel: NSPanel, NSWindowDelegate {
         removeClickOutsideMonitor()
 
         guard isVisible else {
+            resetAnimationLayers()
             presentationState = .hidden
+            isProgrammaticTransition = false
             alphaValue = 1
             return
         }
@@ -426,34 +434,76 @@ final class ChatBarPanel: NSPanel, NSWindowDelegate {
         let finalFrame = presentationFrame ?? frame
         presentationFrame = finalFrame
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        let offset = reduceMotion ? 0 : Constants.verticalMotionOffset
-        let effectiveDuration = reduceMotion
-            ? Constants.reducedMotionDuration
-            : Constants.hideDuration
-        let dismissedFrame = finalFrame.offsetBy(dx: 0, dy: -offset)
 
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = effectiveDuration
-            context.timingFunction = CAMediaTimingFunction(name: .easeIn)
-            animator().setFrame(dismissedFrame, display: true)
-            animator().alphaValue = 0
-        } completionHandler: { [weak self] in
-            MainActor.assumeIsolated {
-                guard let self,
-                      generation == self.presentationGeneration else { return }
-
-                self.orderOut(nil)
-                self.setFrame(finalFrame, display: false)
-                self.alphaValue = 1
-                self.presentationFrame = finalFrame
-                self.isProgrammaticTransition = false
-                self.presentationState = .hidden
+        if reduceMotion || glassEffectView?.layer == nil {
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = Constants.reducedMotionHideDuration
+                context.timingFunction = CAMediaTimingFunction(name: .easeIn)
+                animator().alphaValue = 0
+            } completionHandler: { [weak self] in
+                MainActor.assumeIsolated {
+                    self?.completeDismiss(
+                        generation: generation,
+                        finalFrame: finalFrame
+                    )
+                }
             }
+            return
+        }
+
+        guard let glassLayer = glassEffectView?.layer else { return }
+
+        let currentGlassTransform = glassLayer.presentation()?.transform ?? glassLayer.transform
+        let hideTransform = Self.hideTransform(for: glassLayer)
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        glassLayer.removeAnimation(forKey: Constants.transformAnimationKey)
+        glassLayer.transform = hideTransform
+
+        // If dismissed mid-show, freeze the inner content layer at its live
+        // presentation values so it does not jump while the whole card tucks away.
+        if let contentLayer = hostedContentView?.layer {
+            let liveContentTransform = contentLayer.presentation()?.transform ?? contentLayer.transform
+            let liveContentOpacity = contentLayer.presentation()?.opacity ?? contentLayer.opacity
+            contentLayer.removeAnimation(forKey: Constants.contentTransformAnimationKey)
+            contentLayer.removeAnimation(forKey: Constants.contentOpacityAnimationKey)
+            contentLayer.transform = liveContentTransform
+            contentLayer.opacity = liveContentOpacity
+        }
+        CATransaction.commit()
+
+        CATransaction.begin()
+        CATransaction.setCompletionBlock { [weak self] in
+            MainActor.assumeIsolated {
+                self?.completeDismiss(
+                    generation: generation,
+                    finalFrame: finalFrame
+                )
+            }
+        }
+
+        let transformAnimation = CABasicAnimation(keyPath: "transform")
+        transformAnimation.fromValue = NSValue(caTransform3D: currentGlassTransform)
+        transformAnimation.toValue = NSValue(caTransform3D: hideTransform)
+        transformAnimation.duration = Constants.hideDuration
+        transformAnimation.timingFunction = CAMediaTimingFunction(
+            controlPoints: 0.36, 0.0, 0.85, 0.65
+        )
+        glassLayer.add(transformAnimation, forKey: Constants.transformAnimationKey)
+        CATransaction.commit()
+
+        // Fade the window + native macOS shadow slightly ahead of completion so
+        // the panel is fully invisible before orderOut(nil).
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = Constants.hideOpacityDuration
+            context.timingFunction = CAMediaTimingFunction(name: .easeIn)
+            animator().alphaValue = 0
         }
     }
 
     /// Window-to-window switching is intentionally immediate. It avoids
-    /// coupling the Chat Bar's swipe animation to main-window presentation or
+    /// coupling the Chat Bar's transition to main-window presentation or
     /// moving the shared WKWebView while either window is mid-transition.
     func dismissImmediately() {
         presentationGeneration += 1
@@ -461,19 +511,228 @@ final class ChatBarPanel: NSPanel, NSWindowDelegate {
         removeClickOutsideMonitor()
         let finalFrame = presentationFrame ?? frame
 
-        // A zero-duration animator assignment cancels any in-flight implicit
-        // frame/alpha animation before the panel is ordered out.
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0
-            animator().setFrame(finalFrame, display: false)
-            animator().alphaValue = 1
-        }
+        cancelWindowAlphaAnimation(finalAlpha: 1)
+        resetAnimationLayers()
         orderOut(nil)
-        setFrame(finalFrame, display: false)
+        if frame != finalFrame {
+            setFrame(finalFrame, display: false)
+        }
         alphaValue = 1
         presentationFrame = finalFrame
         isProgrammaticTransition = false
         presentationState = .hidden
+    }
+
+    private func runShowTransition(
+        finalFrame: NSRect,
+        fromLivePresentation: Bool
+    ) {
+        let generation = presentationGeneration
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+
+        if reduceMotion || glassEffectView?.layer == nil {
+            resetAnimationLayers()
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = Constants.reducedMotionShowDuration
+                context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                animator().alphaValue = 1
+            } completionHandler: { [weak self] in
+                MainActor.assumeIsolated {
+                    self?.completeShow(
+                        generation: generation,
+                        finalFrame: finalFrame
+                    )
+                }
+            }
+            return
+        }
+
+        guard let glassLayer = glassEffectView?.layer else { return }
+
+        let startGlassTransform = fromLivePresentation
+            ? (glassLayer.presentation()?.transform ?? glassLayer.transform)
+            : Self.showTransform(for: glassLayer)
+
+        let contentLayer = hostedContentView?.layer
+        let startContentTransform: CATransform3D? = contentLayer.map { layer in
+            fromLivePresentation
+                ? (layer.presentation()?.transform ?? layer.transform)
+                : Self.contentShowTransform(for: layer)
+        }
+        let startContentOpacity: Float = contentLayer.map { layer in
+            fromLivePresentation
+                ? (layer.presentation()?.opacity ?? layer.opacity)
+                : 0
+        } ?? 1
+
+        // Commit final model values without implicit animations before adding
+        // explicit GPU animations so completion leaves zero flicker.
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        glassLayer.removeAnimation(forKey: Constants.transformAnimationKey)
+        glassLayer.transform = CATransform3DIdentity
+        if let contentLayer {
+            contentLayer.removeAnimation(forKey: Constants.contentTransformAnimationKey)
+            contentLayer.removeAnimation(forKey: Constants.contentOpacityAnimationKey)
+            contentLayer.transform = CATransform3DIdentity
+            contentLayer.opacity = 1
+        }
+        CATransaction.commit()
+
+        CATransaction.begin()
+        CATransaction.setCompletionBlock { [weak self] in
+            MainActor.assumeIsolated {
+                self?.completeShow(
+                    generation: generation,
+                    finalFrame: finalFrame
+                )
+            }
+        }
+
+        let glassSpring = Self.makeShowSpringAnimation(
+            from: startGlassTransform,
+            stiffness: Constants.showSpringStiffness,
+            damping: Constants.showSpringDamping,
+            initialVelocity: Constants.showSpringInitialVelocity
+        )
+        glassLayer.add(glassSpring, forKey: Constants.transformAnimationKey)
+
+        if let contentLayer, let startContentTransform {
+            let contentSpring = Self.makeShowSpringAnimation(
+                from: startContentTransform,
+                stiffness: Constants.contentSpringStiffness,
+                damping: Constants.contentSpringDamping,
+                initialVelocity: Constants.contentSpringInitialVelocity
+            )
+            contentLayer.add(contentSpring, forKey: Constants.contentTransformAnimationKey)
+
+            let contentFade = CABasicAnimation(keyPath: "opacity")
+            contentFade.fromValue = startContentOpacity
+            contentFade.toValue = Float(1)
+            contentFade.duration = Constants.contentShowOpacityDuration
+            contentFade.timingFunction = CAMediaTimingFunction(
+                controlPoints: 0.2, 0.0, 0.0, 1.0
+            )
+            contentLayer.add(contentFade, forKey: Constants.contentOpacityAnimationKey)
+        }
+        CATransaction.commit()
+
+        // Reveal the window + native macOS shadow quickly so the GPU spring
+        // settle plays at full visual crispness.
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = Constants.showOpacityDuration
+            context.timingFunction = CAMediaTimingFunction(
+                controlPoints: 0.18, 0.0, 0.0, 1.0
+            )
+            animator().alphaValue = 1
+        }
+    }
+
+    private func completeShow(generation: Int, finalFrame: NSRect) {
+        guard generation == presentationGeneration else { return }
+
+        alphaValue = 1
+        presentationFrame = finalFrame
+        isProgrammaticTransition = false
+        presentationState = .visible
+
+        if pendingConversationExpansion {
+            pendingConversationExpansion = false
+            expandToNormalSize()
+        }
+    }
+
+    private func completeDismiss(generation: Int, finalFrame: NSRect) {
+        guard generation == presentationGeneration else { return }
+
+        orderOut(nil)
+        cancelWindowAlphaAnimation(finalAlpha: 1)
+        resetAnimationLayers()
+        if frame != finalFrame {
+            setFrame(finalFrame, display: false)
+        }
+        alphaValue = 1
+        presentationFrame = finalFrame
+        isProgrammaticTransition = false
+        presentationState = .hidden
+    }
+
+    private func cancelWindowAlphaAnimation(finalAlpha: CGFloat) {
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0
+            animator().alphaValue = finalAlpha
+        }
+    }
+
+    private func resetAnimationLayers() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if let glassLayer = glassEffectView?.layer {
+            glassLayer.removeAnimation(forKey: Constants.transformAnimationKey)
+            glassLayer.transform = CATransform3DIdentity
+        }
+        if let contentLayer = hostedContentView?.layer {
+            contentLayer.removeAnimation(forKey: Constants.contentTransformAnimationKey)
+            contentLayer.removeAnimation(forKey: Constants.contentOpacityAnimationKey)
+            contentLayer.transform = CATransform3DIdentity
+            contentLayer.opacity = 1
+        }
+        CATransaction.commit()
+    }
+
+    private static func makeShowSpringAnimation(
+        from startTransform: CATransform3D,
+        stiffness: CGFloat,
+        damping: CGFloat,
+        initialVelocity: CGFloat
+    ) -> CASpringAnimation {
+        let spring = CASpringAnimation(keyPath: "transform")
+        spring.mass = Constants.springMass
+        spring.stiffness = stiffness
+        spring.damping = damping
+        spring.initialVelocity = initialVelocity
+        spring.fromValue = NSValue(caTransform3D: startTransform)
+        spring.toValue = NSValue(caTransform3D: CATransform3DIdentity)
+        spring.duration = spring.settlingDuration
+        return spring
+    }
+
+    private static func showTransform(for layer: CALayer) -> CATransform3D {
+        let scaleY = adaptiveVerticalScale(
+            forHeight: layer.bounds.height,
+            travel: Constants.showVerticalTravel
+        )
+        return pivotedScaleTransform(
+            bounds: layer.bounds,
+            anchorPoint: layer.anchorPoint,
+            scaleX: Constants.showHorizontalScale,
+            scaleY: scaleY,
+            pivot: Constants.animationPivot
+        )
+    }
+
+    private static func hideTransform(for layer: CALayer) -> CATransform3D {
+        let scaleY = adaptiveVerticalScale(
+            forHeight: layer.bounds.height,
+            travel: Constants.hideVerticalTravel
+        )
+        return pivotedScaleTransform(
+            bounds: layer.bounds,
+            anchorPoint: layer.anchorPoint,
+            scaleX: Constants.hideHorizontalScale,
+            scaleY: scaleY,
+            pivot: Constants.animationPivot
+        )
+    }
+
+    private static func contentShowTransform(for layer: CALayer) -> CATransform3D {
+        pivotedScaleTransform(
+            bounds: layer.bounds,
+            anchorPoint: layer.anchorPoint,
+            scaleX: Constants.contentShowScale,
+            scaleY: Constants.contentShowScale,
+            pivot: Constants.contentAnimationPivot
+        )
     }
 
     /// A provider switch always opens the new provider's home page.
@@ -539,9 +798,18 @@ final class ChatBarPanel: NSPanel, NSWindowDelegate {
     func resetToInitialSize() {
         isExpanded = false
         // Invalidates any in-flight show or hide so its completion cannot
-        // restore the frame it captured before this collapse.
+        // restore the frame or layer state it captured before this collapse.
         presentationGeneration += 1
         isProgrammaticTransition = false
+        if isVisible {
+            cancelWindowAlphaAnimation(finalAlpha: 1)
+            resetAnimationLayers()
+            alphaValue = 1
+            presentationState = .visible
+        } else {
+            resetAnimationLayers()
+            presentationState = .hidden
+        }
         let currentFrame = frame
         let targetFrame = NSRect(
             x: currentFrame.origin.x,
@@ -669,6 +937,37 @@ final class ChatBarPanel: NSPanel, NSWindowDelegate {
             y: origin.y + Constants.glassRimWidth
         )
     }
+
+    /// Computes a height-adaptive vertical scale so compact and expanded panels
+    /// share a consistent upward bloom distance without ever exceeding bounds.
+    nonisolated static func adaptiveVerticalScale(
+        forHeight height: CGFloat,
+        travel: CGFloat
+    ) -> CGFloat {
+        let safeHeight = max(height, 1)
+        let raw = 1 - (travel / safeHeight)
+        return min(max(raw, Constants.minVerticalScale), Constants.maxVerticalScale)
+    }
+
+    /// Builds a 2D GPU scale transform anchored at a normalized point inside
+    /// `bounds` without mutating `layer.anchorPoint` (which AppKit owns).
+    /// For all `scaleX, scaleY <= 1` and `pivot` within `[0, 1]^2`, every
+    /// transformed corner stays strictly inside `bounds`, preventing clipping
+    /// against the stationary window backing store.
+    nonisolated static func pivotedScaleTransform(
+        bounds: CGRect,
+        anchorPoint: CGPoint,
+        scaleX: CGFloat,
+        scaleY: CGFloat,
+        pivot: CGPoint
+    ) -> CATransform3D {
+        let dx = (pivot.x - anchorPoint.x) * bounds.width
+        let dy = (pivot.y - anchorPoint.y) * bounds.height
+        let toOrigin = CATransform3DMakeTranslation(-dx, -dy, 0)
+        let scale = CATransform3DMakeScale(scaleX, scaleY, 1)
+        let fromOrigin = CATransform3DMakeTranslation(dx, dy, 0)
+        return CATransform3DConcat(CATransform3DConcat(toOrigin, scale), fromOrigin)
+    }
 }
 
 extension ChatBarPanel {
@@ -699,10 +998,36 @@ extension ChatBarPanel {
         }
         static let expandedScreenRatio: CGFloat = 0.7
         static let maxAutomaticExpandedHeight: CGFloat = 600
-        static let showDuration: TimeInterval = 0.16
-        static let hideDuration: TimeInterval = 0.12
-        static let reducedMotionDuration: TimeInterval = 0.08
-        static let verticalMotionOffset: CGFloat = 20
+        static let springMass: CGFloat = 1.0
+        /// Critically damped (zeta >= 1.0) with initialVelocity < sqrt(stiffness)
+        /// so the GPU spring launches immediately and settles with zero overshoot
+        /// past the stationary window bounds.
+        static let showSpringStiffness: CGFloat = 520
+        static let showSpringDamping: CGFloat = 45.7
+        static let showSpringInitialVelocity: CGFloat = 7.0
+        static let contentSpringStiffness: CGFloat = 420
+        static let contentSpringDamping: CGFloat = 41.1
+        static let contentSpringInitialVelocity: CGFloat = 4.5
+        static let showOpacityDuration: TimeInterval = 0.11
+        static let contentShowOpacityDuration: TimeInterval = 0.13
+        static let hideDuration: TimeInterval = 0.13
+        static let hideOpacityDuration: TimeInterval = 0.11
+        static let reducedMotionShowDuration: TimeInterval = 0.10
+        static let reducedMotionHideDuration: TimeInterval = 0.08
+        static let showHorizontalScale: CGFloat = 0.925
+        static let hideHorizontalScale: CGFloat = 0.945
+        static let contentShowScale: CGFloat = 0.97
+        static let showVerticalTravel: CGFloat = 28
+        static let hideVerticalTravel: CGFloat = 20
+        static let minVerticalScale: CGFloat = 0.86
+        static let maxVerticalScale: CGFloat = 0.96
+        /// Anchored near bottom-center so the capsule blooms upward from below
+        /// while staying strictly inside the window's bounds.
+        static let animationPivot = CGPoint(x: 0.5, y: 0.08)
+        static let contentAnimationPivot = CGPoint(x: 0.5, y: 0.42)
+        static let transformAnimationKey = "chatBar.glassTransform"
+        static let contentTransformAnimationKey = "chatBar.contentTransform"
+        static let contentOpacityAnimationKey = "chatBar.contentOpacity"
         static let topPadding: CGFloat = 20
         static let positionSaveDebounce: TimeInterval = 0.3
         static let sizeSaveDebounce: TimeInterval = 0.3
