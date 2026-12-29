@@ -133,13 +133,16 @@ final class WebViewModel {
     private var titleObserver: NSKeyValueObservation?
     private var progressObserver: NSKeyValueObservation?
     private var privateChatTimeout: Task<Void, Never>?
-    private var documentCommitted = false
+    private(set) var documentCommitted = false
     private var backObserver: NSKeyValueObservation?
     private var forwardObserver: NSKeyValueObservation?
     private var urlObserver: NSKeyValueObservation?
     private var loadingObserver: NSKeyValueObservation?
     private var inactivityTimer: Timer?
     private var waitingForDownload = false
+    private var webModeActive = true
+    private var hasStarted = false
+    private var inactiveSuspensionCheck: Task<Void, Never>?
     private var occlusionObserver: NSObjectProtocol?
     private var backgroundCountdown = BackgroundSessionCountdown()
     private var suspendedURL: URL?
@@ -206,6 +209,7 @@ final class WebViewModel {
     deinit {
         MainActor.assumeIsolated {
             inactivityTimer?.invalidate()
+            inactiveSuspensionCheck?.cancel()
             privateChatTimeout?.cancel()
             if let occlusionObserver {
                 NotificationCenter.default.removeObserver(occlusionObserver)
@@ -216,6 +220,25 @@ final class WebViewModel {
     }
 
     // MARK: - Provider session
+
+    func setWebModeActive(_ active: Bool) {
+        webModeActive = active
+        if active {
+            inactiveSuspensionCheck?.cancel()
+            inactiveSuspensionCheck = nil
+            if hasStarted {
+                resumeIfSuspended()
+            } else {
+                UserDefaults.standard.set(provider.rawValue, forKey: LLMProvider.defaultsKey)
+                loadHome()
+            }
+        } else {
+            cancelPendingComposerActions()
+            cancelPrivateChatRequest()
+            browserCoordinator.cancelDialog(for: wkWebView)
+            updateSessionVisibility()
+        }
+    }
 
     /// Tears down the current provider's only WebView, then creates the selected
     /// provider at its home page. Only cookies/site data survive via its data store.
@@ -235,7 +258,8 @@ final class WebViewModel {
         adapter = ProviderAdapters.adapter(for: newProvider)
         UserDefaults.standard.set(newProvider.rawValue, forKey: LLMProvider.defaultsKey)
         isSuspended = false
-        resetNavigationState(loading: true)
+        hasStarted = false
+        resetNavigationState(loading: webModeActive)
         wkWebView = Self.makeFullWebView(
             provider: newProvider,
             adapter: adapter,
@@ -243,7 +267,7 @@ final class WebViewModel {
         )
         setupObservers()
         notifyHostsOfWebViewChange()
-        loadHome()
+        if webModeActive { loadHome() }
     }
 
     /// Removes website records for every provider store and rebuilds the
@@ -280,6 +304,11 @@ final class WebViewModel {
     }
 
     private func loadPage(_ url: URL) {
+        guard webModeActive else { return }
+        if !hasStarted {
+            hasStarted = true
+            resetInactivityTimer()
+        }
         cancelPendingComposerActions()
         documentCommitted = false
         loadFailure = nil
@@ -436,6 +465,7 @@ final class WebViewModel {
     }
 
     func focusComposer() {
+        guard webModeActive else { return }
         resumeIfSuspended()
         composerRequested = true
         pendingFocus = true
@@ -443,7 +473,7 @@ final class WebViewModel {
     }
 
     func insertCapturedSelection(_ selection: CapturedSelection, generation: Int) {
-        guard generation == composerGeneration else { return }
+        guard webModeActive, generation == composerGeneration else { return }
         pendingSelection = selection
         flushPendingComposerActions()
     }
@@ -456,6 +486,10 @@ final class WebViewModel {
     func cancelPendingComposerActions() {
         composerGeneration += 1
         pendingSelection = nil
+        cancelWebComposerFocus()
+    }
+
+    func cancelWebComposerFocus() {
         pendingFocus = false
         let needsCancellation = documentCommitted && composerRequested
         composerRequested = false
@@ -565,6 +599,10 @@ final class WebViewModel {
 
     func navigationDidStart(_ webView: WKWebView) {
         guard webView === wkWebView else { return }
+        if !hasStarted {
+            hasStarted = true
+            resetInactivityTimer()
+        }
         if documentCommitted { cancelPendingComposerActions() }
         loadFailure = nil
         loadProgress = 0
@@ -590,6 +628,7 @@ final class WebViewModel {
         loadProgress = 1
         refreshTitle()
         performPendingPrivateChatIfReady()
+        if !webModeActive { updateSessionVisibility() }
     }
 
     func navigationDidFail(_ webView: WKWebView, error: Error) {
@@ -622,6 +661,7 @@ final class WebViewModel {
         cancelPendingComposerActions()
         cancelPrivateChatRequest()
         privateChatStatus = .inactive
+        if !webModeActive { updateSessionVisibility() }
     }
 
     private func refreshTitle() {
@@ -641,7 +681,11 @@ final class WebViewModel {
     func updateSessionVisibility() {
         inactivityTimer?.invalidate()
         inactivityTimer = nil
-        guard !isSuspended else { return }
+        guard hasStarted, !isSuspended else { return }
+        guard webModeActive else {
+            suspendInactiveWebSessionIfSafe()
+            return
+        }
         guard let remaining = backgroundCountdown.remainingTime(
             isVisible: hasObservableWindow,
             now: ProcessInfo.processInfo.systemUptime
@@ -678,6 +722,23 @@ final class WebViewModel {
         return true
     }
 
+    private func suspendInactiveWebSessionIfSafe() {
+        guard !isLoading, !isInPrivateChat, inactiveSuspensionCheck == nil,
+              !deferSuspensionForDownload() else { return }
+        let view = wkWebView
+        inactiveSuspensionCheck = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let hasDraft = await self.hasUnsentDraft()
+            guard !Task.isCancelled else { return }
+            self.inactiveSuspensionCheck = nil
+            guard !hasDraft, !self.webModeActive, self.wkWebView === view,
+                  !self.isLoading, !self.isInPrivateChat,
+                  !self.deferSuspensionForDownload() else { return }
+            self.suspend()
+            self.onDidSuspend?()
+        }
+    }
+
     /// Start the countdown when the app leaves view, and restore a suspended
     /// page when uncovered, including returns that bypass the Dock/hotkey.
     private func observeOcclusionChanges() {
@@ -689,7 +750,7 @@ final class WebViewModel {
             // Delivered on the main queue; assumeIsolated keeps the call
             // synchronous instead of deferring it a turn through a Task.
             MainActor.assumeIsolated {
-                guard let self else { return }
+                guard let self, self.webModeActive else { return }
                 if self.hasObservableWindow {
                     self.resumeIfSuspended()
                 } else {
@@ -728,6 +789,7 @@ final class WebViewModel {
     }
 
     func resumeIfSuspended() {
+        guard webModeActive else { return }
         guard isSuspended else {
             resetInactivityTimer()
             return
@@ -785,9 +847,10 @@ final class WebViewModel {
         teardownObservers()
         detachAndStop(wkWebView)
         isSuspended = false
+        hasStarted = false
         pendingPrivateChatProvider = nil
         suspendedURL = nil
-        resetNavigationState(loading: true)
+        resetNavigationState(loading: webModeActive)
         wkWebView = Self.makeFullWebView(
             provider: provider,
             adapter: adapter,
@@ -795,7 +858,7 @@ final class WebViewModel {
         )
         setupObservers()
         notifyHostsOfWebViewChange()
-        loadHome()
+        if webModeActive { loadHome() }
     }
 
     // MARK: - Host registry
@@ -829,6 +892,8 @@ final class WebViewModel {
     }
 
     private func resetNavigationState(loading: Bool) {
+        inactiveSuspensionCheck?.cancel()
+        inactiveSuspensionCheck = nil
         canGoBack = false
         canGoForward = false
         isAtHome = true
@@ -996,6 +1061,7 @@ final class WebViewModel {
                 let isLoading = webView.isLoading && self.loadFailure == nil
                 if isLoading != self.isLoading {
                     self.isLoading = isLoading
+                    if !isLoading, !self.webModeActive { self.updateSessionVisibility() }
                 }
             }
         }

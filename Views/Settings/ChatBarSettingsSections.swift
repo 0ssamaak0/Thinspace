@@ -44,7 +44,7 @@ struct ChatBarSettingsSections: View {
                     // The only path in the app that can raise the system
                     // Accessibility prompt. Leaving this off never shows it.
                     guard newValue else {
-                        coordinator.webViewModel.cancelPendingComposerActions()
+                        coordinator.webSession?.cancelPendingComposerActions()
                         return
                     }
                     isAccessibilityTrusted =

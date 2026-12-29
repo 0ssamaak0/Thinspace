@@ -202,7 +202,7 @@ final class ChatBarPresentationTests: XCTestCase {
         let expectedNormalTints: [LLMProvider: NSColor] = [
             .gemini: NSColor.systemBlue.withAlphaComponent(0.10),
             .claude: NSColor.systemOrange.withAlphaComponent(0.10),
-            .chatgpt: NSColor.white.withAlphaComponent(0.10)
+            .chatgpt: NSColor.systemTeal.withAlphaComponent(0.10)
         ]
         for (provider, expectedColor) in expectedNormalTints {
             let tint = ChatBarPanel.Constants.normalChatTintColor(for: provider)

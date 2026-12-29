@@ -25,7 +25,7 @@ struct AppearanceSettingsSections: View {
                 (AppTheme(rawValue: newValue) ?? .system).apply()
             }
 
-            Picker("Text Size", selection: zoomSelection) {
+            Picker("Website Text Size", selection: zoomSelection) {
                 ForEach(PageZoom.ladder, id: \.self) { stop in
                     Text(PageZoom.label(for: stop)).tag(stop)
                 }

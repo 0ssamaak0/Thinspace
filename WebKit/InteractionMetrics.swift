@@ -7,7 +7,7 @@ import os
 
 /// Inspect the Chat Bar in Instruments' Points of Interest track. The first
 /// interval ends when AppKit starts revealing the panel. The second ends
-/// when the website editor confirms focus. Neither contains user content.
+/// when the native or website editor confirms focus. Neither contains user content.
 @MainActor
 final class InteractionMetrics {
     static let shared = InteractionMetrics()

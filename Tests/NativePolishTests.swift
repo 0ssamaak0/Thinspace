@@ -184,6 +184,40 @@ final class NativePolishTests: XCTestCase {
         XCTAssertFalse(window.titlebarAccessoryViewControllers.contains { $0 === bar })
     }
 
+    func testSwitchingModesKeepsEachWebEditorAndItsUnsentDraft() async throws {
+        for provider in LLMProvider.allCases {
+            let model = WebViewModel(provider: provider, preload: false)
+            let browser = model.wkWebView
+            browser.frame = NSRect(x: 0, y: 0, width: 540, height: 360)
+            let html: String
+            switch provider {
+            case .claude:
+                html = "<textarea data-testid='chat-input'>keep this</textarea>"
+            case .chatgpt:
+                html = "<textarea id='prompt-textarea'>keep this</textarea>"
+            case .gemini:
+                html = "<rich-textarea><div class='ql-editor' contenteditable='true'>keep this</div></rich-textarea>"
+            }
+            browser.loadHTMLString(html, baseURL: ProviderAdapters.adapter(for: provider).homeURL)
+            let visible = "document.querySelector('textarea,[contenteditable]')?.getBoundingClientRect().height > 0"
+            try await waitForPage(browser, condition: visible)
+            let hasDraft = await model.hasUnsentDraft()
+            XCTAssertTrue(hasDraft, provider.displayName)
+            model.setWebModeActive(false)
+            try await Task.sleep(for: .milliseconds(130))
+            XCTAssertFalse(model.isSuspended)
+            model.setWebModeActive(true)
+            XCTAssertTrue(browser === model.wkWebView)
+            let value = try await browser.evaluateJavaScript("""
+                (() => {
+                    const f = document.querySelector('textarea,[contenteditable]');
+                    return f.value || f.innerText;
+                })()
+                """)
+            XCTAssertEqual(value as? String, "keep this")
+        }
+    }
+
     private func waitForPage(_ view: WKWebView, condition: String) async throws {
         let clock = ContinuousClock()
         let deadline = clock.now + .seconds(5)

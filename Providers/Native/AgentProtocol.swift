@@ -1,0 +1,334 @@
+import Foundation
+import ImageIO
+
+/// Each connection handles one user turn. Only the CLI's opaque conversation
+/// ID is reused on the next turn. No terminal emulation or website scripts.
+enum AgentProtocol {
+    static let codexFlags = ["app-server", "--listen", "stdio://"]
+    static let claudeFlags = [
+        "-p", "--restricted", "--input-format", "stream-json", "--output-format", "stream-json",
+        "--include-partial-messages", "--verbose", "--permission-mode", "dontAsk",
+        "--tools", "WebSearch", "--strict-mcp-config", "--disable-slash-commands"
+    ]
+    static var codexInitialize: AgentJSON {
+        rpc(1, "initialize", ["clientInfo": ["name": "thinspace", "version": "2.0"],
+                              "capabilities": ["experimentalApi": false]])
+    }
+    static func rpc(_ id: Int, _ method: String, _ params: AgentJSON) -> AgentJSON {
+        ["id": id, "jsonrpc": "2.0", "method": method, "params": params]
+    }
+    static func notification(_ method: String) -> AgentJSON {
+        ["jsonrpc": "2.0", "method": method, "params": AgentJSON()]
+    }
+    static func stream(_ request: AgentRequest, executable: URL, workspace: NativeWorkspace)
+        -> AsyncThrowingStream<AgentEvent, Error> {
+        AsyncThrowingStream { stream in
+            let client = AgentProcess()
+            stream.onTermination = { _ in client.cancel() }
+            DispatchQueue.global(qos: .userInitiated).async {
+                do {
+                    try workspace.prepare()
+                    try client.check()
+                    let input = try AgentInput(request)
+                    let session = AgentTurn(request, input: input, workspace: workspace) { stream.yield($0) }
+                    try client.run(executable, session.arguments, cwd: workspace.root, timeout: 240,
+                                   input: session.initialMessage) { line, send in
+                        try client.check()
+                        return try session.receive(line, send: send)
+                    }
+                    guard session.completed else {
+                        throw AgentFailure("\(request.provider.cliName) closed before answering. Check its installation and sign-in.")
+                    }
+                    stream.finish()
+                } catch {
+                    stream.finish(throwing: error)
+                }
+            }
+        }
+    }
+}
+
+final class AgentTurn {
+    let request: AgentRequest
+    let input: AgentInput
+    let workspace: NativeWorkspace
+    private let emit: (AgentEvent) -> Void
+    private var sessionID: String?
+    private var active = false
+    private var receivedDeltas = false
+    private var receivedImages = Set<Data>()
+    private var imageBytes = 0
+    private var finalAnswer = ""
+    private var outputSize = 0
+    private var currentMessage = ""
+    private(set) var completed = false
+
+    init(_ request: AgentRequest, input: AgentInput, workspace: NativeWorkspace,
+         emit: @escaping (AgentEvent) -> Void) {
+        self.request = request
+        self.input = input
+        self.workspace = workspace
+        self.emit = emit
+        sessionID = request.temporary ? nil : request.session
+    }
+
+    var arguments: [String] {
+        switch request.provider {
+        case .chatgpt: return AgentProtocol.codexFlags
+        case .gemini: return ["acp", "--stdio", "--sandbox"]
+        case .claude:
+            var args = AgentProtocol.claudeFlags + ["--append-system-prompt", NativeWorkspace.instructions]
+            if request.temporary { args += ["--no-session-persistence"] }
+            else if let sessionID { args += ["--resume", sessionID] }
+            if let model = request.model { args += ["--model", model.id] }
+            if let effort = request.effort { args += ["--effort", effort] }
+            return args
+        }
+    }
+
+    var initialMessage: AgentJSON {
+        switch request.provider {
+        case .chatgpt: return AgentProtocol.codexInitialize
+        case .gemini: return AgentProtocol.rpc(1, "initialize", ["protocolVersion": 1, "clientCapabilities": AgentJSON()])
+        case .claude:
+            var blocks: [AgentJSON] = input.images.map {
+                ["type": "image", "source": ["type": "base64", "media_type": $0.mime, "data": $0.base64]]
+            }
+            blocks.append(["type": "text", "text": input.text])
+            return ["type": "user", "message": ["role": "user", "content": blocks] as AgentJSON]
+        }
+    }
+
+    func receive(_ line: Data, send: AgentProcess.Write) throws -> Bool {
+        guard let json = try? JSONSerialization.jsonObject(with: line) as? AgentJSON else { return false }
+        if let error = json["error"], !(error is NSNull) {
+            throw AgentFailure.reported(String(describing: error), provider: request.provider)
+        }
+        let method = json["method"] as? String ?? ""
+        if let id = json["id"], !method.isEmpty {
+            // Chat mode never grants a server permission to execute a command,
+            // access a new directory, start a terminal or edit local files.
+            var response: AgentJSON = ["jsonrpc": "2.0", "id": id]
+            switch method {
+            case "session/request_permission":
+                response["result"] = ["outcome": ["outcome": "cancelled"]]
+            case "item/commandExecution/requestApproval", "item/fileChange/requestApproval":
+                response["result"] = ["decision": "decline"]
+            default: response["error"] = ["code": -32601, "message": "Unavailable in chat mode"] as AgentJSON
+            }
+            try send(response)
+            return false
+        }
+        let id = json["id"] as? Int
+        let result = json["result"] as? AgentJSON ?? [:]
+        let params = json["params"] as? AgentJSON ?? [:]
+        switch request.provider {
+        case .chatgpt: try codex(id: id, result: result, method: method, params: params, send: send)
+        case .gemini: try agy(id: id, result: result, method: method, params: params, send: send)
+        case .claude: try claude(json)
+        }
+        guard outputSize <= 4 * 1024 * 1024 else { throw AgentFailure("That response is too long to display.") }
+        return completed
+    }
+
+    private func delta(_ text: String?) {
+        guard let text, !text.isEmpty else { return }
+        receivedDeltas = true
+        outputSize += text.utf8.count
+        emit(.delta(text))
+    }
+
+    private func finish(_ replacement: String? = nil) throws {
+        if let replacement, !replacement.isEmpty {
+            outputSize = replacement.utf8.count
+            emit(.replace(replacement))
+        } else if !receivedDeltas && receivedImages.isEmpty {
+            throw AgentFailure("The provider returned an empty response. Try a different model or prompt.")
+        }
+        if !request.temporary, let sessionID, UUID(uuidString: sessionID) != nil ||
+            (sessionID.count < 150 && sessionID.allSatisfy({ $0.isLetter || $0.isNumber || "-_".contains($0) })) {
+            emit(.session(sessionID))
+        }
+        completed = true
+    }
+
+    private func acceptImage(_ data: Data?) {
+        guard let data, !data.isEmpty, data.count <= 25 * 1024 * 1024,
+              receivedImages.count < 12, imageBytes + data.count <= 50 * 1024 * 1024,
+              let source = CGImageSourceCreateWithData(data as CFData, nil),
+              CGImageSourceGetCount(source) > 0, receivedImages.insert(data).inserted else { return }
+        imageBytes += data.count
+        emit(.image(data))
+    }
+
+    private func image(_ content: AgentJSON) {
+        let value = content["data"] as? String ?? content["result"] as? String
+        if let value, !value.isEmpty {
+            let encoded = value.hasPrefix("data:image/") ? String(value.split(separator: ",").last ?? "") : value
+            acceptImage(Data(base64Encoded: encoded))
+        } else if request.provider == .chatgpt, let path = content["savedPath"] as? String {
+            // Only a structured generation event may report a CLI-owned file.
+            let url = URL(fileURLWithPath: path).resolvingSymlinksInPath()
+            let generated = FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent(".codex/generated_images").resolvingSymlinksInPath().path
+            guard workspace.contains(url) || url.path.hasPrefix(generated + "/"),
+                  let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+                  size <= 25 * 1024 * 1024 else { return }
+            acceptImage(try? Data(contentsOf: url))
+        }
+    }
+
+    private func codex(id: Int?, result: AgentJSON, method: String, params: AgentJSON, send: AgentProcess.Write) throws {
+        if id == 1 {
+            try send(AgentProtocol.notification("initialized"))
+            var settings: AgentJSON = [
+                "cwd": workspace.root.path, "approvalPolicy": "never", "sandbox": "read-only",
+                "developerInstructions": NativeWorkspace.instructions,
+                "config": ["web_search": "live", "features.shell_tool": false, "features.multi_agent": false] as AgentJSON
+            ]
+            if let model = request.model { settings["model"] = model.id }
+            if let sessionID {
+                settings["threadId"] = sessionID
+                try send(AgentProtocol.rpc(2, "thread/resume", settings))
+            } else {
+                settings["ephemeral"] = request.temporary
+                try send(AgentProtocol.rpc(2, "thread/start", settings))
+            }
+        } else if id == 2 {
+            guard let thread = result["thread"] as? AgentJSON, let key = thread["id"] as? String else {
+                throw AgentFailure("Codex didn’t return a conversation.")
+            }
+            sessionID = key
+            var content: [AgentJSON] = [["type": "text", "text": input.text]]
+            content += input.images.map { ["type": "image", "url": "data:\($0.mime);base64,\($0.base64)"] }
+            var params: AgentJSON = ["threadId": key, "input": content]
+            if let effort = request.effort { params["effort"] = effort }
+            if let model = request.model { params["model"] = model.id }
+            active = true
+            try send(AgentProtocol.rpc(3, "turn/start", params))
+        } else if active {
+            if let other = params["threadId"] as? String, other != sessionID { return }
+            let item = params["item"] as? AgentJSON ?? [:]
+            switch method {
+            case "item/agentMessage/delta":
+                if let key = params["itemId"] as? String, key != currentMessage {
+                    if receivedDeltas { delta("\n\n") }
+                    currentMessage = key
+                }
+                delta(params["delta"] as? String)
+            case "item/started":
+                switch item["type"] as? String {
+                case "webSearch": emit(.activity("Searching the web…"))
+                case "imageGeneration": emit(.activity("Creating an image…"))
+                case "agentMessage": emit(.activity("Replying…"))
+                default: break
+                }
+            case "item/completed":
+                if item["type"] as? String == "agentMessage", let text = item["text"] as? String {
+                    if item["phase"] as? String == "final_answer" { finalAnswer = text }
+                    else if !receivedDeltas { finalAnswer += text }
+                }
+                if item["type"] as? String == "imageGeneration" { image(item) }
+            case "turn/completed":
+                let turn = params["turn"] as? AgentJSON
+                guard turn?["status"] as? String == "completed" else {
+                    throw AgentFailure.reported(String(describing: turn?["error"]), provider: request.provider)
+                }
+                try finish(finalAnswer)
+            case "error" where params["willRetry"] as? Bool != true:
+                throw AgentFailure.reported(String(describing: params["error"]), provider: request.provider)
+            default: break
+            }
+        }
+    }
+
+    private func agy(id: Int?, result: AgentJSON, method: String, params: AgentJSON, send: AgentProcess.Write) throws {
+        switch id {
+        case 1:
+            var setup: AgentJSON = ["cwd": workspace.root.path, "mcpServers": []]
+            if let sessionID {
+                setup["sessionId"] = sessionID
+                try send(AgentProtocol.rpc(2, "session/load", setup))
+            } else { try send(AgentProtocol.rpc(2, "session/new", setup)) }
+        case 2:
+            sessionID = result["sessionId"] as? String ?? sessionID
+            guard let sessionID else { throw AgentFailure("agy didn’t return a conversation.") }
+            if let model = request.model {
+                let key = model.requestID(effort: request.effort ?? model.defaultEffort)
+                try send(AgentProtocol.rpc(3, "session/set_model", ["sessionId": sessionID, "modelId": key]))
+            } else { try agyPrompt(sessionID, send) }
+        case 3:
+            if let sessionID { try agyPrompt(sessionID, send) }
+        case 4:
+            guard result["stopReason"] as? String == "end_turn" else {
+                throw AgentFailure("agy ended the response early. Check your model and usage limits.")
+            }
+            try finish()
+        default:
+            // Loading an existing ACP session replays its transcript. Ignore
+            // those updates until the new prompt has actually been sent.
+            guard active, method == "session/update", params["sessionId"] as? String == sessionID,
+                  let update = params["update"] as? AgentJSON else { return }
+            switch update["sessionUpdate"] as? String {
+            case "agent_message_chunk":
+                guard let content = update["content"] as? AgentJSON else { return }
+                if content["type"] as? String == "text" { delta(content["text"] as? String) }
+                else { agyMedia(content) }
+            case "tool_call", "tool_call_update":
+                if update["kind"] as? String == "search" { emit(.activity("Searching…")) }
+                // ACP tools can return an image inside a content block. Only
+                // decode inline bytes, never fetch a model-supplied URI.
+                for part in update["content"] as? [AgentJSON] ?? [] where part["type"] as? String == "content" {
+                    if let block = part["content"] as? AgentJSON { agyMedia(block) }
+                }
+            default: break
+            }
+        }
+    }
+
+    private func agyMedia(_ content: AgentJSON) {
+        switch content["type"] as? String {
+        case "image":
+            image(content)
+        case "resource":
+            guard let resource = content["resource"] as? AgentJSON,
+                  let mime = resource["mimeType"] as? String, mime.hasPrefix("image/"),
+                  let blob = resource["blob"] as? String else { return }
+            acceptImage(Data(base64Encoded: blob))
+        default: break
+        }
+    }
+
+    private func agyPrompt(_ session: String, _ send: AgentProcess.Write) throws {
+        var prompt: [AgentJSON] = [["type": "text", "text": input.text]]
+        prompt += input.images.map { ["type": "image", "data": $0.base64, "mimeType": $0.mime] }
+        active = true
+        try send(AgentProtocol.rpc(4, "session/prompt", ["sessionId": session, "prompt": prompt]))
+    }
+
+    private func claude(_ json: AgentJSON) throws {
+        if let key = json["session_id"] as? String { sessionID = key }
+        switch json["type"] as? String {
+        case "stream_event":
+            guard let event = json["event"] as? AgentJSON else { return }
+            if let part = event["delta"] as? AgentJSON, part["type"] as? String == "text_delta" {
+                delta(part["text"] as? String)
+            } else if let part = event["content_block"] as? AgentJSON, part["name"] as? String == "WebSearch" {
+                emit(.activity("Searching the web…"))
+            }
+        case "assistant":
+            guard let message = json["message"] as? AgentJSON, let blocks = message["content"] as? [AgentJSON] else { return }
+            for block in blocks {
+                if block["type"] as? String == "image", let source = block["source"] as? AgentJSON { image(source) }
+                if block["type"] as? String == "text", let text = block["text"] as? String { finalAnswer = text }
+            }
+        case "result":
+            let answer = json["result"] as? String
+            if json["is_error"] as? Bool == true || json["subtype"] as? String != "success" {
+                throw AgentFailure.reported(answer ?? "", provider: request.provider)
+            }
+            try finish(answer ?? finalAnswer)
+        default: break
+        }
+    }
+}

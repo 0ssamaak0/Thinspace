@@ -12,23 +12,35 @@ struct MainWindowView: View {
     let coordinator: AppCoordinator
     @Environment(\.openWindow) private var openWindow
 
+    private var title: String {
+        switch coordinator.mode {
+        case nil: "Thinspace"
+        case .web: coordinator.webViewModel.windowTitle
+        case .native: coordinator.native.isTemporary ? "Temporary Chat" : coordinator.native.chat.title
+        }
+    }
+
     var body: some View {
-        BrowserSurface(model: coordinator.webViewModel)
-            .navigationTitle(coordinator.webViewModel.windowTitle)
-            // The provider page starts below the toolbar. Only the backing
-            // extends under the glass.
-            .background {
-                Color(nsColor: .windowBackgroundColor)
-                    .ignoresSafeArea()
+        @Bindable var coordinator = coordinator
+        Group {
+            switch coordinator.mode {
+            case nil: ModeSetupView(coordinator: coordinator)
+            case .web: BrowserSurface(model: coordinator.webViewModel)
+            case .native: NativeChatSurface(composer: coordinator.native)
             }
-            .background(WindowAccessor { window in
-                coordinator.attachMainToolbar(to: window)
-            })
-            .onAppear {
-                coordinator.openWindowAction = { id in
-                    openWindow(id: id)
-                }
-            }
+        }
+        .navigationTitle(title)
+        .background(Color(nsColor: .windowBackgroundColor).ignoresSafeArea())
+        .background(WindowAccessor { window in
+            coordinator.attachMainToolbar(to: window)
+        })
+        .sheet(isPresented: $coordinator.showingSetup) {
+            ModeSetupView(coordinator: coordinator)
+                .frame(width: 615, height: 610)
+        }
+        .onAppear {
+            coordinator.openWindowAction = { id in openWindow(id: id) }
+        }
     }
 }
 

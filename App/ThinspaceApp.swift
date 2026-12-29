@@ -59,16 +59,16 @@ struct ThinspaceApp: App {
                     Label("New Chat", systemImage: "plus")
                 }
                 .keyboardShortcut("n", modifiers: .command)
-                .disabled(!coordinator.capabilities.contains(.newChat))
+                .disabled(coordinator.interfaceLocked || !coordinator.capabilities.contains(.newChat))
 
                 Button {
                     coordinator.togglePrivateChat()
                 } label: {
-                    Label(coordinator.webViewModel.isInPrivateChat ? "Exit Private Chat" : "Private Chat",
+                    Label(coordinator.privateChatTitle,
                           systemImage: "eye.slash")
                 }
                 .keyboardShortcut("n", modifiers: [.command, .shift])
-                .disabled(!coordinator.capabilities.contains(.privateChat))
+                .disabled(coordinator.interfaceLocked || !coordinator.capabilities.contains(.privateChat))
 
                 Button {
                     coordinator.toggleSidebar()
@@ -76,7 +76,7 @@ struct ThinspaceApp: App {
                     Label("Toggle Sidebar", systemImage: "sidebar.left")
                 }
                 .keyboardShortcut(".", modifiers: .command)
-                .disabled(!coordinator.capabilities.contains(.sidebar))
+                .disabled(!coordinator.capabilities.contains(.sidebar) || (coordinator.isNative && coordinator.isPrivate))
 
                 if coordinator.capabilities.contains(.newProject) {
                     Divider()
@@ -123,16 +123,19 @@ struct ThinspaceApp: App {
                     Label("Find on Page", systemImage: "magnifyingglass")
                 }
                 .keyboardShortcut("f", modifiers: .command)
+                .disabled(coordinator.mode != .web)
 
                 Button("Find Next") {
                     coordinator.findAgain(forward: true)
                 }
                 .keyboardShortcut("g", modifiers: .command)
+                .disabled(coordinator.mode != .web)
 
                 Button("Find Previous") {
                     coordinator.findAgain(forward: false)
                 }
                 .keyboardShortcut("g", modifiers: [.command, .shift])
+                .disabled(coordinator.mode != .web)
             }
 
             CommandMenu("Provider") {
@@ -140,14 +143,26 @@ struct ThinspaceApp: App {
                     Button {
                         coordinator.switchProvider(to: provider)
                     } label: {
-                        if coordinator.activeProvider == provider {
-                            Label(provider.displayName, systemImage: "checkmark")
+                        if coordinator.mode != nil && coordinator.activeProvider == provider {
+                            Label(coordinator.isNative ? provider.cliName : provider.displayName, systemImage: "checkmark")
                         } else {
-                            Text(provider.displayName)
+                            Text(coordinator.isNative ? provider.cliName : provider.displayName)
                         }
                     }
                     .keyboardShortcut(KeyEquivalent(provider.switchShortcut), modifiers: .command)
                 }
+                .disabled(coordinator.interfaceLocked || coordinator.mode == nil)
+                Divider()
+                if coordinator.mode != nil {
+                    Button(coordinator.isNative ? "Switch to Web" : "Switch to Native") {
+                        coordinator.selectMode(coordinator.isNative ? .web : .native)
+                    }
+                    .disabled(coordinator.interfaceLocked)
+                }
+                Button("Setup and Connections…") {
+                    coordinator.showSetup()
+                }
+                .disabled(coordinator.interfaceLocked)
             }
 
             CommandGroup(after: .toolbar) {
@@ -173,21 +188,24 @@ struct ThinspaceApp: App {
                     Label("Go Home", systemImage: "house")
                 }
                 .keyboardShortcut("h", modifiers: [.command, .shift])
+                .disabled(coordinator.mode != .web)
 
                 Divider()
 
                 Button {
                     coordinator.reload()
                 } label: {
-                    Label("Reload Page", systemImage: "arrow.clockwise")
+                    Label(coordinator.isNative ? "Refresh Models" : "Reload Page", systemImage: "arrow.clockwise")
                 }
                 .keyboardShortcut("r", modifiers: .command)
+                .disabled(coordinator.mode == nil || coordinator.interfaceLocked)
 
                 Button {
                     coordinator.showDownloads()
                 } label: {
                     Label("Downloads", systemImage: "arrow.down.circle")
                 }
+                .disabled(coordinator.mode != .web)
 
                 Divider()
 
@@ -210,6 +228,7 @@ struct ThinspaceApp: App {
                     Label("Zoom In", systemImage: "plus.magnifyingglass")
                 }
                 .keyboardShortcut("+", modifiers: .command)
+                .disabled(coordinator.mode != .web)
 
                 Button {
                     coordinator.zoomOut()
@@ -217,6 +236,7 @@ struct ThinspaceApp: App {
                     Label("Zoom Out", systemImage: "minus.magnifyingglass")
                 }
                 .keyboardShortcut("-", modifiers: .command)
+                .disabled(coordinator.mode != .web)
 
                 Button {
                     coordinator.resetZoom()
@@ -224,6 +244,7 @@ struct ThinspaceApp: App {
                     Label("Actual Size", systemImage: "1.magnifyingglass")
                 }
                 .keyboardShortcut("0", modifiers: .command)
+                .disabled(coordinator.mode != .web)
             }
         }
 

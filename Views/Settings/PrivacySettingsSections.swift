@@ -4,6 +4,7 @@
 //
 
 import SwiftUI
+import AppKit
 
 struct PrivacySettingsSections: View {
     let coordinator: AppCoordinator
@@ -32,7 +33,19 @@ struct PrivacySettingsSections: View {
         } header: {
             Text("Privacy")
         } footer: {
-            Text("Clears cookies, cache, and login sessions for all providers.")
+            Text("Resetting websites leaves CLI sign-ins and native chat history unchanged.")
+        }
+        Section {
+            LabeledContent("Native workspace") {
+                Button("Open ~/Thinspace") {
+                    let workspace = coordinator.native.catalog.workspace
+                    if (try? workspace.prepare()) != nil { NSWorkspace.shared.open(workspace.root) }
+                }
+            }
+        } header: {
+            Text("Native Chats")
+        } footer: {
+            Text("Remove a saved chat from its sidebar menu. Temporary Chat skips Thinspace history. The CLI or provider may retain messages. Files you save separately will remain.")
         }
     }
 

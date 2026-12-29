@@ -2,111 +2,119 @@
 
 **Big AI. Very little app.**
 
-Thinspace is an unofficial macOS wrapper for the official
-[Claude](https://claude.ai), [Gemini](https://gemini.google.com), and
-[ChatGPT](https://chatgpt.com) web apps. It
-keeps the familiar websites intact while providing one lightweight native app,
-one floating Chat Bar, and one set of shortcuts.
+Thinspace is an unofficial macOS chat app. Choose **Web** or **Native** during
+setup. Switch later from **Provider** in the menu bar or the provider button
+in the toolbar. **Setup and Connections** shows the installed CLI versions,
+sign-in state and setup help.
 
-Press **⌥Space** to summon the floating Chat Bar. The same browser view
-moves between the Chat Bar and the main window, so the conversation and
-draft stay together. The websites provide the editor, file uploads, model
-picker and replies. You only need your website sign-ins.
+| Shortcut | Web | Native |
+| --- | --- | --- |
+| ⌘1 | [Claude](https://claude.ai) | [Claude Code](https://code.claude.com/docs/en/setup) |
+| ⌘2 | [Gemini](https://gemini.google.com) | [Antigravity CLI (agy)](https://antigravity.google/docs/cli/) |
+| ⌘3 | [ChatGPT](https://chatgpt.com) | [Codex](https://developers.openai.com/codex/cli/) |
 
-**[Download Thinspace 1.3](https://github.com/0ssamaak0/Thinspace/releases/tag/thinspace-v1.3)** for Apple silicon and macOS 27 or later.
+Thinspace remembers the last mode and a separate provider for each mode.
+Both modes share the global ⌥Space shortcut and a floating Chat Bar.
+Their sign-ins, drafts and conversations are separate.
 
-## Quick controls
+## Native
 
-| Shortcut | Action |
+Use a CLI you have installed and signed in to on this Mac. Setup checks
+common Homebrew, local and system executable directories and the app’s
+PATH. The provider handles authentication and usage limits. If you need
+to sign in, run the relevant command in Terminal and click **Check Again**.
+
+| Client | Sign-in command |
 | --- | --- |
-| ⌥Space | Show or hide the Chat Bar |
-| ⌘1, ⌘2, ⌘3 | Switch to Claude, Gemini or ChatGPT |
-| ⌘N | Start a new chat |
-| ⇧⌘N | Enter or leave the provider’s private chat |
-| ⌘F | Find in the current page |
-| ⌘G, ⇧⌘G | Find the next or previous match |
-| ⌘R | Reload the page |
+| Claude Code | `claude auth login` |
+| agy | `agy login` |
+| Codex | `codex login` |
 
-The toolbar, menu bar and Settings use the same provider selection. Thinspace
-keeps one active browser view and separate sign-ins for each provider.
-Switching providers opens the selected home page. If Thinspace detects an
-unsent draft or attachment, it asks before discarding it.
+Press ⌥Space to open the Split launcher. On a new chat the model controls
+float above the text field and **+**. The first message expands the panel
+to show the conversation. Expand to the main window for one integrated
+composer and a searchable sidebar of this provider’s saved chats.
 
-## Screenshots
+- Click the model name to choose a model and, when available, thinking
+  effort. Thinspace queries the CLI, remembers your choices per provider
+  and uses the CLI default if the list is unavailable. Use ⌘R to refresh.
+- Drop files onto the chat or the editor, click **+**, or paste an image.
+  Review the chips and remove any file before sending. Thinspace reads
+  selected files locally and includes their contents in the request.
+  Images are resized as needed. PDFs are rendered as pages. UTF-8 and
+  UTF-16 text, Markdown, code, CSV and JSON are supported.
+- The limit is 12 files and 20 MiB combined, with up to 12 images including
+  PDF pages and 150,000 characters of text. Individual models can impose
+  lower limits or accept text only.
+- Return sends, Shift-Return starts a new line and Stop cancels a response.
+  You can draft a follow-up while a reply is arriving.
+- Ask for sources when searching. The provider decides when to use search.
+  Availability of search and image generation depends on the CLI, model
+  and account. A native connection does not include website-specific tools.
+- Ask for a downloadable TXT, Markdown, CSV, JSON, HTML or SVG document.
+  Explicitly marked document blocks and supported image events appear as
+  files in the reply. Click for Quick Look, choose **Save a Copy** or use
+  the context menu to reveal a file in Finder.
+- Click the eye or press ⇧⌘N to start a purple **Temporary Chat**. Thinspace
+  skips its own chat history. The CLI or provider can still retain records.
+  Save copies of temporary outputs before ending the chat.
 
-### Main window — Claude selected
+## Web
 
-![Thinspace main window with Claude selected](docs/desktop.png)
+Web uses the provider’s full website in both the main window and Chat Bar.
+Sign in on the website. Use its own input, model menu, attachments and tools.
+Each provider has its own persistent WebKit data store. Switching providers
+opens the selected site’s home page. Thinspace checks for an unsent draft
+or attachment before replacing a page.
 
-### Provider switching
+The toolbar offers Back, Find (⌘F), Downloads and provider-specific actions.
+Find Next (⌘G) and Find Previous (⇧⌘G) step through matches. Website zoom,
+upload sheets, download progress, retry and the provider’s private mode work
+as in the 1.3 interface. If the private state is unconfirmed, check the
+website’s indicator before sending.
 
-![Thinspace settings showing Claude, Gemini, and ChatGPT](docs/provider_settings.png)
+## Storage and privacy
 
-### Floating Chat Bar — Claude selected
+Web and Native communicate directly with their respective providers.
+Thinspace does not run a chat relay or add analytics. Reset Website Data
+clears WebKit sessions and leaves CLI sign-ins and native history alone.
 
-![Thinspace floating Chat Bar with Claude selected](docs/chat_bar.png)
+Native starts each CLI in `~/Thinspace`, separate from the source checkout.
+On first use it adds `AGENTS.md` and `CLAUDE.md` if missing. The instructions
+ask for conversation and web search by default. Existing files are preserved.
+The app sends prompts and selected attachments over standard input, declines
+interactive permission requests and uses each CLI’s available restrictions.
+A local CLI runs with its own account, settings and capabilities. The working
+directory and assistant instructions alone do not sandbox a process.
 
-## Features
+Regular native conversations, attachment references and CLI session IDs are
+saved locally in `~/Library/Application Support/Thinspace/Chats`. Generated
+files live under `~/Thinspace/Artifacts`, and pasted images under
+`~/Thinspace/Pastes`. Removing a history entry removes Thinspace’s transcript.
+The CLI’s history, generated files and copies saved elsewhere remain.
 
-- Claude, Gemini, and ChatGPT in one native macOS app
-- Provider selection shared by the main window and floating Chat Bar
-- Separate persistent login data for every provider
-- Consistent native commands with provider-specific website integrations
-- New Chat with `Command-N`
-- Private Chat with `Command-Shift-N`, mapped to Claude Incognito Chat or
-  Gemini/ChatGPT Temporary Chat. Check the website’s indicator if Thinspace
-  cannot confirm private mode.
-- Provider-aware toolbar actions, including Claude-only features where available
-- Find, back, forward, reload, sidebar, zoom, and always-on-top controls
-- Customizable native toolbar
-- Floating Chat Bar with global shortcuts
-- Light, dark, and system themes
-- Shared text size for the main window and Chat Bar
-- Launch at login, optional hidden Dock icon, and optional hidden launch window
-- Uploads, downloads, camera, and microphone support when a provider requests them
-- Optional Text Capture: opens the Chat Bar with the text selected in another
-  app already quoted, labelled with its app and document name
-- A Downloads panel with progress, cancellation and Show in Finder
-- In-window navigation errors with Retry and a loading indicator
-
-Because Thinspace integrates with live websites, a provider can change its page
-structure or embedded-browser behavior at any time.
-
-## Privacy and authentication
-
-Each provider handles authentication on its own website. Thinspace does not
-intercept your credentials, proxy conversations through an app-owned server, or
-add analytics. Web content, cookies, cache, and sessions use macOS WebKit storage.
-
-The Reset Website Data action clears the stored website data for all providers.
+Temporary chats use recent conversation text for follow-up context. Thinspace
+does not reuse a regular session ID. It requests ephemeral Codex threads and
+disables Claude Code session persistence for those turns. agy starts a fresh
+session and can retain it. Thinspace’s temporary attachments are removed
+when the temporary chat ends or the app quits normally.
 
 ### Text Capture
 
-Text Capture is off by default. Only enabling it in Settings requests
-Accessibility permission. Disable it at any time to stop reading selections.
+Text Capture is off by default. Enabling it in Settings requires macOS
+Accessibility permission. When you open the Chat Bar, Thinspace can quote
+the current selection with its app and document name. In Native, click the
+quote chip to edit or remove it. In Web, supported website editors receive
+the quotation directly. Review it before sending, as it becomes part of
+the message and may appear in chat history.
 
-With it on, opening the Chat Bar quotes the text you had selected in the app you
-were using, labelled with the app and, where the app exposes one, the document
-name or window title. The caret is left above the quotation, so you type your
-instruction and send as usual.
+## Earlier Web screenshots
 
-```
-Explain this            <- the caret starts here
+![Thinspace main window with Claude selected](docs/desktop.png)
 
---- Preview · quantization.pdf ---
-[the text you had selected]
-```
+![Thinspace settings showing Claude, Gemini, and ChatGPT](docs/provider_settings.png)
 
-The quotation is ordinary composer text, so Enter, Command-Enter and the send
-button all behave normally, and you can edit or delete it before sending.
-Thinspace keeps no separate log of selections. The website may save drafts.
-Because the quotation becomes part of your message, it is sent to whichever
-provider is active — review it before sending anything you would not paste in
-yourself.
-
-Reading another app’s selection uses macOS Accessibility services. Thinspace
-runs outside the App Sandbox with a hardened runtime. Website content runs in
-WebKit’s own processes.
+![Thinspace floating Chat Bar with Claude selected](docs/chat_bar.png)
 
 ## Requirements
 
@@ -115,13 +123,10 @@ WebKit’s own processes.
 
 ## Install
 
-Download `Thinspace.dmg` from [Releases](https://github.com/0ssamaak0/Thinspace/releases/latest).
-Open it and drag Thinspace into Applications. Quit older copies before launching
-the new one so only one app registers the global shortcut. The public 1.3 build
-is ad hoc signed and has no Apple notarization. macOS may ask you to review it
-in Privacy & Security.
+Download `Thinspace.dmg` from this repository's **Releases** page, or build from
+source.
 
-## Build and test
+Local builds are unsigned. You can also build from Xcode.
 
 ```bash
 git clone https://github.com/0ssamaak0/Thinspace.git
@@ -133,16 +138,16 @@ Select the `Thinspace` scheme in Xcode and run it on **My Mac**. For an unsigned
 command-line release build and DMG instructions, see
 [build_instructions.md](build_instructions.md).
 
-The [1.3 verification guide](docs/testing-1.3.md) covers the Chat Bar,
-provider switching, downloads and timing. Run the automated tests locally
-with this command.
+See [Testing Web and Native](docs/testing-2.0.md) for the current checks and
+[Testing Thinspace 1.3](docs/testing-1.3.md) for the performance baseline.
+Run the automated tests from the command line.
 
 ```bash
 xcodebuild test \
   -project Thinspace.xcodeproj \
   -scheme Thinspace \
   -destination 'platform=macOS,arch=arm64' \
-  -only-testing:ThinspaceTests -parallel-testing-enabled NO \
+  -only-testing:ThinspaceTests \
   CODE_SIGNING_ALLOWED=NO
 ```
 

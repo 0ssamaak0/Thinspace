@@ -45,10 +45,19 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         false
     }
 
+    func applicationWillTerminate(_ notification: Notification) {
+        AppCoordinator.shared.native.stop()
+        AppCoordinator.shared.native.clearTemporaryFiles()
+    }
+
     private func configureLaunchVisibility() {
         AppTheme.current.apply()
 
         let defaults = UserDefaults.standard
+        guard defaults.string(forKey: ChatMode.key).flatMap(ChatMode.init(rawValue:)) != nil else {
+            NSApp.setActivationPolicy(.regular)
+            return
+        }
         let hideWindowAtLaunch = defaults.bool(
             forKey: UserDefaultsKeys.hideWindowAtLaunch.rawValue
         )
@@ -69,7 +78,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 AppCoordinator.mainWindow()?.orderOut(nil)
                 // Let the preload finish so the first summon is ready. Hidden
                 // launches use the same background grace period as other hides.
-                AppCoordinator.shared.webViewModel.updateSessionVisibility()
+                AppCoordinator.shared.webSession?.updateSessionVisibility()
             }
         }
     }

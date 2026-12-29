@@ -22,17 +22,26 @@ struct GeneralSettingsSections: View {
 
     var body: some View {
         Section {
+            HStack {
+                Text("Chat mode")
+                Spacer()
+                Text(coordinator.mode?.title ?? "Choose a mode").foregroundStyle(.secondary)
+                Button("Setup and Connections…") { coordinator.showSetup() }
+                    .disabled(coordinator.interfaceLocked)
+            }
             Picker("Provider", selection: activeProviderBinding) {
                 ForEach(LLMProvider.allCases) { provider in
-                    Text(provider.displayName).tag(provider)
+                    Text(coordinator.isNative ? provider.cliName : provider.displayName).tag(provider)
                 }
             }
             .pickerStyle(.segmented)
-            .disabled(coordinator.isConfirmingProviderSwitch)
+            .disabled(coordinator.interfaceLocked || coordinator.mode == nil)
         } header: {
             Text("Provider")
         } footer: {
-            Text("Each provider keeps its own sign-in. Thinspace asks before discarding an unsent draft.")
+            Text(coordinator.isNative
+                ? "Native uses installed CLIs. Drafts are kept separately for each provider while Thinspace is open."
+                : "Each website keeps its own sign-in. Thinspace asks before discarding an unsent draft.")
         }
 
         Section {

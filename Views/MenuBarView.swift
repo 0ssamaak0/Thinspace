@@ -35,15 +35,15 @@ struct MenuBarView: View {
             } label: {
                 Label("New Chat", systemImage: "square.and.pencil")
             }
-            .disabled(!coordinator.capabilities.contains(.newChat))
+            .disabled(coordinator.interfaceLocked || !coordinator.capabilities.contains(.newChat))
 
             Button {
                 prepareWindowAction()
-                coordinator.openPrivateChat()
+                coordinator.togglePrivateChat()
             } label: {
-                Label("Private Chat", systemImage: "eye.slash")
+                Label(coordinator.privateChatTitle, systemImage: "eye.slash")
             }
-            .disabled(!coordinator.capabilities.contains(.privateChat))
+            .disabled(coordinator.interfaceLocked || !coordinator.capabilities.contains(.privateChat))
 
             Menu("Provider") {
                 ForEach(LLMProvider.allCases) { provider in
@@ -51,13 +51,25 @@ struct MenuBarView: View {
                         prepareWindowAction()
                         coordinator.switchProvider(to: provider)
                     } label: {
-                        if coordinator.activeProvider == provider {
-                            Label(provider.displayName, systemImage: "checkmark")
+                        if coordinator.mode != nil && coordinator.activeProvider == provider {
+                            Label(coordinator.isNative ? provider.cliName : provider.displayName, systemImage: "checkmark")
                         } else {
-                            Text(provider.displayName)
+                            Text(coordinator.isNative ? provider.cliName : provider.displayName)
                         }
                     }
                 }
+                .disabled(coordinator.interfaceLocked || coordinator.mode == nil)
+                Divider()
+                if coordinator.mode != nil {
+                    Button(coordinator.isNative ? "Switch to Web" : "Switch to Native") {
+                        coordinator.selectMode(coordinator.isNative ? .web : .native)
+                    }
+                    .disabled(coordinator.interfaceLocked)
+                }
+                Button("Setup and Connections…") {
+                    coordinator.showSetup()
+                }
+                .disabled(coordinator.interfaceLocked)
             }
 
             Divider()
