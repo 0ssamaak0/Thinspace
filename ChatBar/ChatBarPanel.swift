@@ -64,6 +64,7 @@ final class ChatBarPanel: NSPanel, NSWindowDelegate {
     private var positionSaveWork: DispatchWorkItem?
     private var sizeSaveWork: DispatchWorkItem?
     private var clickOutsideMonitor: Any?
+    private var outsidePress: NSPoint?
     private weak var webViewModel: WebViewModel?
     private weak var hostedContentView: NSView?
     private var glassEffectView: ChatBarGlassEffectView?
@@ -153,6 +154,7 @@ final class ChatBarPanel: NSPanel, NSWindowDelegate {
 
     private func configureWindow() {
         isFloatingPanel = true
+        hidesOnDeactivate = false
         level = .floating
         isMovable = true
         isMovableByWindowBackground = false
@@ -181,15 +183,26 @@ final class ChatBarPanel: NSPanel, NSWindowDelegate {
     /// cached for the app's lifetime, so `deinit` is not a timely teardown.
     private func installClickOutsideMonitor() {
         guard clickOutsideMonitor == nil else { return }
+        // A Finder drag also starts with a mouse-down outside the panel.
+        // Leave the page available until we know this was an outside click.
         clickOutsideMonitor = NSEvent.addGlobalMonitorForEvents(
-            matching: .leftMouseDown
-        ) { [weak self] _ in
-            guard let self, self.isVisible else { return }
-            self.onRequestDismiss()
+            matching: [.leftMouseDown, .leftMouseUp]
+        ) { [weak self] event in
+            guard let self else { return }
+            let start = self.outsidePress
+            self.outsidePress = nil
+            let point = NSEvent.mouseLocation
+            guard self.isVisible, self.attachedSheet == nil, !self.frame.contains(point) else { return }
+            if event.type == .leftMouseDown {
+                self.outsidePress = point
+            } else if let start, hypot(start.x - point.x, start.y - point.y) < 5 {
+                self.onRequestDismiss()
+            }
         }
     }
 
     private func removeClickOutsideMonitor() {
+        outsidePress = nil
         guard let clickOutsideMonitor else { return }
         NSEvent.removeMonitor(clickOutsideMonitor)
         self.clickOutsideMonitor = nil
@@ -270,8 +283,19 @@ final class ChatBarPanel: NSPanel, NSWindowDelegate {
     /// the captured-selection insert in `AppCoordinator.showChatBar` relies on
     /// running after it — so the deferral is part of the ordering contract.
     func focusComposer() {
+        let generation = presentationGeneration
+        let destination = webViewModel?.composerGeneration
         DispatchQueue.main.async { [weak self] in
-            self?.webViewModel?.focusComposer()
+            guard let self, self.presentationGeneration == generation,
+                  self.webViewModel?.composerGeneration == destination,
+                  self.webViewModel?.loadFailure == nil,
+                  self.shouldDismissOnToggle, self.isKeyWindow, self.attachedSheet == nil
+            else { return }
+            if let view = self.webViewModel?.wkWebView, view.window === self,
+               self.firstResponder === self || self.firstResponder == nil {
+                self.makeFirstResponder(view)
+            }
+            self.webViewModel?.focusComposer()
         }
     }
 
@@ -348,6 +372,7 @@ final class ChatBarPanel: NSPanel, NSWindowDelegate {
         presentationGeneration += 1
 
         if presentationState == .visible, isVisible {
+            InteractionMetrics.shared.willReveal()
             makeKeyAndOrderFront(nil)
             return
         }
@@ -413,6 +438,7 @@ final class ChatBarPanel: NSPanel, NSWindowDelegate {
     }
 
     func dismissAnimated() {
+        webViewModel?.cancelDialog(in: self)
         presentationGeneration += 1
         let generation = presentationGeneration
         // Dropped up front so a click landing during the hide animation cannot
@@ -506,6 +532,7 @@ final class ChatBarPanel: NSPanel, NSWindowDelegate {
     /// coupling the Chat Bar's transition to main-window presentation or
     /// moving the shared WKWebView while either window is mid-transition.
     func dismissImmediately() {
+        webViewModel?.cancelDialog(in: self)
         presentationGeneration += 1
         positionSaveWork?.cancel()
         removeClickOutsideMonitor()
@@ -527,6 +554,7 @@ final class ChatBarPanel: NSPanel, NSWindowDelegate {
         finalFrame: NSRect,
         fromLivePresentation: Bool
     ) {
+        InteractionMetrics.shared.willReveal()
         let generation = presentationGeneration
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
 
@@ -875,6 +903,7 @@ final class ChatBarPanel: NSPanel, NSWindowDelegate {
     // MARK: - Keyboard Handling
 
     override func cancelOperation(_ sender: Any?) {
+        guard attachedSheet == nil else { return }
         onRequestDismiss()
     }
 
@@ -887,6 +916,17 @@ final class ChatBarPanel: NSPanel, NSWindowDelegate {
         ])
         let key = event.charactersIgnoringModifiers?.lowercased()
 
+        if modifiers == [.command],
+           let provider = LLMProvider.allCases.first(where: { String($0.switchShortcut) == key }) {
+            AppCoordinator.shared.switchProvider(to: provider)
+            return true
+        }
+
+        if key == "r", modifiers == [.command] {
+            webViewModel?.reload()
+            return true
+        }
+
         if key == "n", modifiers == [.command] {
             webViewModel?.openNewChat()
             resetToInitialSize()
@@ -894,8 +934,7 @@ final class ChatBarPanel: NSPanel, NSWindowDelegate {
         }
 
         if key == "n", modifiers == [.command, .shift] {
-            webViewModel?.openPrivateChat()
-            resetToInitialSize()
+            webViewModel?.startOrExitPrivateChat()
             return true
         }
 

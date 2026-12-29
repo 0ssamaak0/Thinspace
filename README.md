@@ -8,17 +8,29 @@ Thinspace is an unofficial macOS wrapper for the official
 keeps the familiar websites intact while providing one lightweight native app,
 one floating Chat Bar, and one set of shortcuts.
 
-Choose Claude, Gemini, or ChatGPT in Settings. Each provider keeps its own
-persistent website session, so you can sign in to all three and switch without
-signing in again.
-To keep memory use low, Thinspace runs only the active provider's WebView; switching
-providers opens that provider's home page.
+Press **⌥Space** to summon the floating Chat Bar. The same browser view
+moves between the Chat Bar and the main window, so the conversation and
+draft stay together. The websites provide the editor, file uploads, model
+picker and replies. You only need your website sign-ins.
 
-Thinspace uses the providers' websites. It is not an API client and does not need
-provider API keys.
+**[Download Thinspace 1.3](https://github.com/0ssamaak0/Thinspace/releases/tag/thinspace-v1.3)** for Apple silicon and macOS 27 or later.
 
-A *thin space* is the narrowest deliberate gap in typesetting. That is the whole
-idea: the smallest thing that can sit between you and three very large web apps.
+## Quick controls
+
+| Shortcut | Action |
+| --- | --- |
+| ⌥Space | Show or hide the Chat Bar |
+| ⌘1, ⌘2, ⌘3 | Switch to Claude, Gemini or ChatGPT |
+| ⌘N | Start a new chat |
+| ⇧⌘N | Enter or leave the provider’s private chat |
+| ⌘F | Find in the current page |
+| ⌘G, ⇧⌘G | Find the next or previous match |
+| ⌘R | Reload the page |
+
+The toolbar, menu bar and Settings use the same provider selection. Thinspace
+keeps one active browser view and separate sign-ins for each provider.
+Switching providers opens the selected home page. If Thinspace detects an
+unsent draft or attachment, it asks before discarding it.
 
 ## Screenshots
 
@@ -42,7 +54,8 @@ idea: the smallest thing that can sit between you and three very large web apps.
 - Consistent native commands with provider-specific website integrations
 - New Chat with `Command-N`
 - Private Chat with `Command-Shift-N`, mapped to Claude Incognito Chat or
-  Gemini/ChatGPT Temporary Chat
+  Gemini/ChatGPT Temporary Chat. Check the website’s indicator if Thinspace
+  cannot confirm private mode.
 - Provider-aware toolbar actions, including Claude-only features where available
 - Find, back, forward, reload, sidebar, zoom, and always-on-top controls
 - Customizable native toolbar
@@ -53,7 +66,8 @@ idea: the smallest thing that can sit between you and three very large web apps.
 - Uploads, downloads, camera, and microphone support when a provider requests them
 - Optional Text Capture: opens the Chat Bar with the text selected in another
   app already quoted, labelled with its app and document name
-- Hardened runtime and outbound-network-only access
+- A Downloads panel with progress, cancellation and Show in Finder
+- In-window navigation errors with Retry and a loading indicator
 
 Because Thinspace integrates with live websites, a provider can change its page
 structure or embedded-browser behavior at any time.
@@ -68,15 +82,13 @@ The Reset Website Data action clears the stored website data for all providers.
 
 ### Text Capture
 
-Text Capture is off by default. While it is off, Thinspace observes nothing
-outside its own windows, makes no Accessibility calls, and never shows the
-system Accessibility prompt — turning the setting on is the only thing that can
-trigger it.
+Text Capture is off by default. Only enabling it in Settings requests
+Accessibility permission. Disable it at any time to stop reading selections.
 
 With it on, opening the Chat Bar quotes the text you had selected in the app you
 were using, labelled with the app and, where the app exposes one, the document
 name or window title. The caret is left above the quotation, so you type your
-instruction and send as usual:
+instruction and send as usual.
 
 ```
 Explain this            <- the caret starts here
@@ -87,16 +99,14 @@ Explain this            <- the caret starts here
 
 The quotation is ordinary composer text, so Enter, Command-Enter and the send
 button all behave normally, and you can edit or delete it before sending.
-Nothing is captured while the Chat Bar is closed and nothing is stored on disk.
+Thinspace keeps no separate log of selections. The website may save drafts.
 Because the quotation becomes part of your message, it is sent to whichever
 provider is active — review it before sending anything you would not paste in
 yourself.
 
-Reading a selection out of another application requires the macOS Accessibility
-permission, which macOS does not grant to sandboxed apps. Thinspace therefore
-ships without the App Sandbox as of 1.0. The hardened runtime is unchanged, and
-web content still runs in WebKit's own sandboxed content processes, which the app
-neither controls nor weakens — the untrusted surface stays confined either way.
+Reading another app’s selection uses macOS Accessibility services. Thinspace
+runs outside the App Sandbox with a hardened runtime. Website content runs in
+WebKit’s own processes.
 
 ## Requirements
 
@@ -105,15 +115,13 @@ neither controls nor weakens — the untrusted surface stays confined either way
 
 ## Install
 
-Download `Thinspace.dmg` from this repository's **Releases** page, or build from
-source.
+Download `Thinspace.dmg` from [Releases](https://github.com/0ssamaak0/Thinspace/releases/latest).
+Open it and drag Thinspace into Applications. Quit older copies before launching
+the new one so only one app registers the global shortcut. The public 1.3 build
+is ad hoc signed and has no Apple notarization. macOS may ask you to review it
+in Privacy & Security.
 
-Releases are unsigned, so on first launch macOS will refuse to open the app.
-Right-click it in Finder and choose **Open**, or run:
-
-```bash
-xattr -dr com.apple.quarantine "/Applications/Thinspace.app"
-```
+## Build and test
 
 ```bash
 git clone https://github.com/0ssamaak0/Thinspace.git
@@ -125,14 +133,16 @@ Select the `Thinspace` scheme in Xcode and run it on **My Mac**. For an unsigned
 command-line release build and DMG instructions, see
 [build_instructions.md](build_instructions.md).
 
-Run the provider architecture tests from the command line:
+The [1.3 verification guide](docs/testing-1.3.md) covers the Chat Bar,
+provider switching, downloads and timing. Run the automated tests locally
+with this command.
 
 ```bash
 xcodebuild test \
   -project Thinspace.xcodeproj \
   -scheme Thinspace \
   -destination 'platform=macOS,arch=arm64' \
-  -only-testing:ThinspaceTests \
+  -only-testing:ThinspaceTests -parallel-testing-enabled NO \
   CODE_SIGNING_ALLOWED=NO
 ```
 

@@ -22,11 +22,15 @@ final class AppCoordinator {
     static let shared = AppCoordinator()
 
     private var chatBar: ChatBarPanel?
-    /// Bumped on every summon. A selection capture still in flight from an
-    /// earlier summon no longer matches it and drops its result.
-    @ObservationIgnored
-    private var selectionCaptureGeneration = 0
+    private static weak var attachedMainWindow: NSWindow?
+    @ObservationIgnored private var providerSwitchTask: Task<Void, Never>?
+    @ObservationIgnored private weak var providerSwitchSheet: NSWindow?
+    private(set) var isConfirmingProviderSwitch = false
     private var mainToolbarDelegate: MainToolbarDelegate?
+    @ObservationIgnored
+    private var findBar: FindBarController?
+    @ObservationIgnored
+    private var downloadsPopover: NSPopover?
     /// Written once in `init` and read only by `deinit`, which is nonisolated.
     @ObservationIgnored
     nonisolated(unsafe) private var openMainWindowObserver: NSObjectProtocol?
@@ -74,7 +78,87 @@ final class AppCoordinator {
     // MARK: - Provider
 
     func switchProvider(to provider: LLMProvider) {
-        guard provider != activeProvider else { return }
+        guard !isConfirmingProviderSwitch else { return }
+        providerSwitchTask?.cancel()
+        providerSwitchTask = nil
+        let source = activeProvider
+        guard provider != source else { return }
+
+        let origin = NSApp.keyWindow?.sheetParent ?? NSApp.keyWindow
+        providerSwitchTask = Task { [weak self, weak origin] in
+            guard let self, !Task.isCancelled else { return }
+            let hasDraft = await self.webViewModel.hasUnsentDraft()
+            guard !Task.isCancelled, self.activeProvider == source else { return }
+            self.providerSwitchTask = nil
+
+            if hasDraft {
+                self.confirmProviderSwitch(to: provider, from: source, in: origin)
+            } else {
+                self.applyProviderSwitch(to: provider)
+            }
+        }
+    }
+
+    private func confirmProviderSwitch(
+        to provider: LLMProvider,
+        from source: LLMProvider,
+        in origin: NSWindow?
+    ) {
+        let present: (NSWindow) -> Void = { [weak self] window in
+            guard let self else { return }
+            let alert = NSAlert()
+            alert.messageText = "Switch to \(provider.displayName)?"
+            alert.informativeText = "Switching providers will discard any unsent draft in \(source.displayName)."
+            let discard = alert.addButton(withTitle: "Discard Draft and Switch")
+            discard.hasDestructiveAction = true
+            discard.keyEquivalent = ""
+            let cancel = alert.addButton(withTitle: "Cancel")
+            alert.layout()
+            let sheet = alert.window
+            sheet.defaultButtonCell = cancel.cell as? NSButtonCell
+            self.providerSwitchSheet = sheet
+
+            let escapeMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak sheet] event in
+                if let sheet, event.window === sheet, event.charactersIgnoringModifiers == "\u{1b}",
+                   let parent = sheet.sheetParent {
+                    parent.endSheet(sheet, returnCode: .cancel)
+                    return nil
+                }
+                return event
+            }
+            alert.beginSheetModal(for: window) { [weak self] response in
+                if let escapeMonitor {
+                    NSEvent.removeMonitor(escapeMonitor)
+                }
+                guard let self else { return }
+                self.providerSwitchSheet = nil
+                self.isConfirmingProviderSwitch = false
+                guard response == .alertFirstButtonReturn, self.activeProvider == source else { return }
+                self.applyProviderSwitch(to: provider)
+            }
+        }
+
+        let visibleWindow = [origin, Self.mainWindow(), chatBar].compactMap { $0 }
+            .first { $0.isVisible && !$0.isMiniaturized }
+        if let visibleWindow {
+            isConfirmingProviderSwitch = true
+            NSApp.activate(ignoringOtherApps: true)
+            present(visibleWindow)
+        } else if Self.mainWindow() != nil || openWindowAction != nil {
+            isConfirmingProviderSwitch = true
+            openMainWindow(whenReady: present)
+        }
+    }
+
+    private func cancelProviderSwitchSheet(in window: NSWindow) {
+        if let sheet = providerSwitchSheet, sheet.sheetParent === window {
+            window.endSheet(sheet, returnCode: .cancel)
+        }
+    }
+
+    private func applyProviderSwitch(to provider: LLMProvider) {
+        closeFindBar(restoreFocus: false)
+        downloadsPopover?.performClose(nil)
 
         webViewModel.switchProvider(to: provider)
         rebuildMainToolbar()
@@ -89,8 +173,21 @@ final class AppCoordinator {
     func goForward() { webViewModel.goForward() }
     func goHome() { webViewModel.loadHome() }
     func reload() { webViewModel.reload() }
-    func openNewChat() { webViewModel.openNewChat() }
-    func openPrivateChat() { webViewModel.openPrivateChat() }
+    func openNewChat() {
+        guard capabilities.contains(.newChat) else { return }
+        openMainWindow()
+        webViewModel.openNewChat()
+    }
+    func openPrivateChat() {
+        guard capabilities.contains(.privateChat) else { return }
+        openMainWindow()
+        webViewModel.openPrivateChat()
+    }
+    func togglePrivateChat() {
+        guard capabilities.contains(.privateChat) else { return }
+        if chatBar?.shouldDismissOnToggle != true { openMainWindow() }
+        webViewModel.startOrExitPrivateChat()
+    }
     func openNewProject() { webViewModel.openNewProject() }
     func openProjects() { webViewModel.loadProjects() }
     func openClaudeCode() { webViewModel.loadClaudeCode() }
@@ -99,23 +196,64 @@ final class AppCoordinator {
 
     // MARK: - Find in Page
 
-    func findInPage(
-        _ query: String,
-        forward: Bool,
-        completion: @escaping (Bool) -> Void
-    ) {
-        webViewModel.findInPage(query, forward: forward, completion: completion)
+    func showFindBar() {
+        openMainWindow { [weak self] window in
+            guard let self else { return }
+            if let findBar, findBar.isAttached(to: window) {
+                findBar.focusSearch()
+                return
+            }
+            closeFindBar(restoreFocus: false)
+            let findBar = FindBarController(webViewModel: webViewModel) { [weak self] in
+                self?.closeFindBar()
+            }
+            self.findBar = findBar
+            findBar.show(in: window)
+        }
     }
 
-    /// Focuses the search field embedded in the toolbar, when present.
-    func focusToolbarSearch() {
-        guard let toolbar = Self.mainWindow()?.toolbar,
-              let searchItem = toolbar.items.first(where: {
-                  $0.itemIdentifier == .aiSearch
-              }) as? NSSearchToolbarItem else {
+    func findAgain(forward: Bool) {
+        if let findBar, findBar.isVisible {
+            findBar.findAgain(forward: forward)
+        } else {
+            showFindBar()
+        }
+    }
+
+    private func closeFindBar(restoreFocus: Bool = true) {
+        findBar?.close(restoreFocus: restoreFocus)
+        findBar = nil
+    }
+
+    func showDownloads() {
+        if downloadsPopover?.isShown == true {
+            downloadsPopover?.performClose(nil)
             return
         }
-        searchItem.beginSearchInteraction()
+        openMainWindow { [weak self] window in
+            guard let self else { return }
+            let popover = NSPopover()
+            popover.behavior = .transient
+            popover.delegate = mainToolbarDelegate
+            popover.contentViewController = NSHostingController(
+                rootView: DownloadsView(center: webViewModel.downloads)
+            )
+            downloadsPopover = popover
+
+            let item = window.toolbar?.visibleItems?.first { $0.itemIdentifier == .aiDownloads }
+            if let button = item?.view {
+                popover.show(relativeTo: button.bounds, of: button, preferredEdge: .maxY)
+            } else if let content = window.contentView {
+                let anchor = NSRect(x: content.bounds.maxX - 20, y: content.bounds.maxY, width: 1, height: 1)
+                popover.show(relativeTo: anchor, of: content, preferredEdge: .minY)
+            }
+        }
+    }
+
+    fileprivate func downloadsPopoverDidClose(_ popover: NSPopover) {
+        if downloadsPopover === popover {
+            downloadsPopover = nil
+        }
     }
 
     // MARK: - Toolbar
@@ -123,10 +261,10 @@ final class AppCoordinator {
     /// Attaches the capability-driven toolbar for the active provider. Each
     /// provider gets its own autosaved customization layout.
     func attachMainToolbar(to window: NSWindow) {
-        if let pendingWindowAttachAction {
-            self.pendingWindowAttachAction = nil
-            pendingWindowAttachAction(window)
-        }
+        Self.attachedMainWindow = window
+        let onReady = pendingWindowAttachAction
+        pendingWindowAttachAction = nil
+        defer { onReady?(window) }
 
         let expectedIdentifier = MainToolbarDelegate.toolbarIdentifier(
             for: activeProvider
@@ -155,7 +293,7 @@ final class AppCoordinator {
         // MainWindowView, not by shrinking the titlebar — provider pages put
         // their own controls at the top and those collided with the toolbar.
         window.titlebarAppearsTransparent = true
-        window.titleVisibility = .hidden
+        window.titleVisibility = .visible
         window.titlebarSeparatorStyle = .none
         window.styleMask.insert(.fullSizeContentView)
 
@@ -195,14 +333,14 @@ final class AppCoordinator {
     // MARK: - Chat Bar
 
     func showChatBar() {
+        InteractionMetrics.shared.beginSummon()
         webViewModel.resumeIfSuspended()
         closeMainWindow()
 
         // Begun before the panel is presented, while the source app still holds
         // focus. Only the focus reads happen here; the rest of the walk runs
         // off the main thread while the panel appears.
-        selectionCaptureGeneration += 1
-        let captureGeneration = selectionCaptureGeneration
+        let generation = webViewModel.beginComposerSession()
         let capture = SelectionCaptureService.shared.beginCapture()
 
         let bar = prepareChatBar()
@@ -215,9 +353,10 @@ final class AppCoordinator {
         // result that outlives this presentation is dropped.
         capture?.deliver { [weak self] selection in
             guard let self,
-                  captureGeneration == self.selectionCaptureGeneration,
+                  SelectionCaptureService.shared.isEnabled,
+                  self.chatBar?.isKeyWindow == true,
                   self.chatBar?.shouldDismissOnToggle == true else { return }
-            self.webViewModel.insertCapturedSelection(selection)
+            self.webViewModel.insertCapturedSelection(selection, generation: generation)
         }
     }
 
@@ -255,7 +394,18 @@ final class AppCoordinator {
     }
 
     func hideChatBar() {
-        chatBar?.dismissAnimated()
+        endChatBarSummon()
+        if let chatBar {
+            cancelProviderSwitchSheet(in: chatBar)
+            chatBar.dismissAnimated()
+        }
+    }
+
+    private func endChatBarSummon() {
+        InteractionMetrics.shared.endSummon()
+        if chatBar?.isVisible == true {
+            webViewModel.cancelPendingComposerActions()
+        }
     }
 
     /// The panel and its whole hosting stack are only worth their memory while
@@ -276,7 +426,13 @@ final class AppCoordinator {
     }
 
     func closeMainWindow() {
-        Self.mainWindow()?.orderOut(nil)
+        closeFindBar(restoreFocus: false)
+        downloadsPopover?.performClose(nil)
+        if let window = Self.mainWindow() {
+            cancelProviderSwitchSheet(in: window)
+            webViewModel.cancelDialog(in: window)
+            window.orderOut(nil)
+        }
     }
 
     func toggleChatBar() {
@@ -296,9 +452,16 @@ final class AppCoordinator {
         openMainWindow(on: targetScreen)
     }
 
-    func openMainWindow(on targetScreen: NSScreen? = nil) {
+    func openMainWindow(
+        on targetScreen: NSScreen? = nil,
+        whenReady: ((NSWindow) -> Void)? = nil
+    ) {
+        endChatBarSummon()
         webViewModel.resumeIfSuspended()
-        chatBar?.dismissImmediately()
+        if let chatBar, !chatBar.isReleasableWhenIdle {
+            cancelProviderSwitchSheet(in: chatBar)
+            chatBar.dismissImmediately()
+        }
 
         let hideDockIcon = UserDefaults.standard.bool(
             forKey: UserDefaultsKeys.hideDockIcon.rawValue
@@ -311,13 +474,24 @@ final class AppCoordinator {
             if let targetScreen {
                 centerWindow(window, on: targetScreen)
             }
+            if window.isMiniaturized {
+                window.deminiaturize(nil)
+            }
             window.makeKeyAndOrderFront(nil)
+            whenReady?(window)
         } else if let openWindowAction {
-            if let targetScreen {
+            if targetScreen != nil || whenReady != nil {
+                let priorAction = pendingWindowAttachAction
                 pendingWindowAttachAction = { [weak self] window in
                     guard let self else { return }
-                    self.centerWindow(window, on: targetScreen)
+                    priorAction?(window)
+                    if let targetScreen {
+                        self.centerWindow(window, on: targetScreen)
+                    }
                     self.applyAlwaysOnTop()
+                    if let whenReady {
+                        DispatchQueue.main.async { whenReady(window) }
+                    }
                 }
             }
             openWindowAction(Constants.mainWindowIdentifier)
@@ -328,7 +502,10 @@ final class AppCoordinator {
     }
 
     static func mainWindow() -> NSWindow? {
-        NSApp.windows.first {
+        if let attachedMainWindow, NSApp.windows.contains(where: { $0 === attachedMainWindow }) {
+            return attachedMainWindow
+        }
+        return NSApp.windows.first {
             ($0.identifier?.rawValue == Constants.mainWindowIdentifier ||
              $0.title == Constants.mainWindowTitle) && !($0 is NSPanel)
         }
@@ -347,6 +524,16 @@ extension AppCoordinator {
         /// or "open main window" from the menu bar silently stops working.
         static let mainWindowIdentifier = "main"
         static let mainWindowTitle = "Thinspace"
+    }
+}
+
+extension LLMProvider {
+    var switchShortcut: Character {
+        switch self {
+        case .claude: "1"
+        case .gemini: "2"
+        case .chatgpt: "3"
+        }
     }
 }
 
@@ -369,13 +556,16 @@ extension NSToolbarItem.Identifier {
     static let aiAlwaysOnTop = NSToolbarItem.Identifier("aichat.alwaysOnTop")
     static let aiChatBar = NSToolbarItem.Identifier("aichat.chatBar")
     static let aiProviderSettings = NSToolbarItem.Identifier("aichat.providerSettings")
+    static let aiProvider = NSToolbarItem.Identifier("aichat.provider")
+    static let aiDownloads = NSToolbarItem.Identifier("aichat.downloads")
+    static let aiMore = NSToolbarItem.Identifier("aichat.more")
 }
 
 /// Capability-driven toolbar for the active provider. A new instance is
 /// created when the provider changes so unsupported items never leak between
 /// provider layouts.
 @MainActor
-final class MainToolbarDelegate: NSObject, NSToolbarDelegate, NSToolbarItemValidation {
+final class MainToolbarDelegate: NSObject, NSToolbarDelegate, NSToolbarItemValidation, NSPopoverDelegate {
     private weak var coordinator: AppCoordinator?
     private let provider: LLMProvider
     private let capabilities: ProviderCapabilities
@@ -401,30 +591,11 @@ final class MainToolbarDelegate: NSObject, NSToolbarDelegate, NSToolbarItemValid
     func toolbarDefaultItemIdentifiers(
         _ toolbar: NSToolbar
     ) -> [NSToolbarItem.Identifier] {
-        var identifiers: [NSToolbarItem.Identifier] = [
-            .aiBack,
-            .space,
-            .aiHome,
-            .aiNewChat,
-            .aiPrivateChat
-        ]
-
-        if capabilities.contains(.projects) {
-            identifiers.append(.aiProjects)
+        var identifiers: [NSToolbarItem.Identifier] = [.aiBack, .aiProvider, .flexibleSpace]
+        if capabilities.contains(.newChat) {
+            identifiers.append(.aiNewChat)
         }
-        if capabilities.contains(.claudeCode) {
-            identifiers.append(.aiClaudeCode)
-        }
-
-        identifiers.append(.space)
-        if capabilities.contains(.sidebar) {
-            identifiers.append(.aiSidebar)
-        }
-        identifiers.append(contentsOf: [.aiSearch, .flexibleSpace, .aiChatBar])
-
-        if capabilities.contains(.providerSettings) {
-            identifiers.append(contentsOf: [.space, .aiProviderSettings])
-        }
+        identifiers.append(contentsOf: [.aiSearch, .aiDownloads, .aiMore])
         return identifiers
     }
 
@@ -435,7 +606,10 @@ final class MainToolbarDelegate: NSObject, NSToolbarDelegate, NSToolbarItemValid
             .aiBack,
             .aiForward,
             .aiHome,
+            .aiProvider,
             .aiSearch,
+            .aiDownloads,
+            .aiMore,
             .aiAlwaysOnTop,
             .aiChatBar,
             .space,
@@ -493,6 +667,8 @@ final class MainToolbarDelegate: NSObject, NSToolbarDelegate, NSToolbarItemValid
                 label: "Home",
                 action: #selector(homeAction)
             )
+        case .aiProvider:
+            return makeProviderItem()
         case .aiNewChat:
             return makeItem(
                 itemIdentifier,
@@ -536,7 +712,16 @@ final class MainToolbarDelegate: NSObject, NSToolbarDelegate, NSToolbarItemValid
                 action: #selector(sidebarAction)
             )
         case .aiSearch:
-            return makeSearchItem(itemIdentifier)
+            return makeItem(
+                itemIdentifier,
+                symbol: "magnifyingglass",
+                label: "Find on Page",
+                action: #selector(findAction)
+            )
+        case .aiDownloads:
+            return makeDownloadsItem(isInserted: flag)
+        case .aiMore:
+            return makeMoreItem()
         case .aiAlwaysOnTop:
             let pinned = coordinator?.alwaysOnTop ?? false
             lastPinnedState = pinned
@@ -600,6 +785,12 @@ final class MainToolbarDelegate: NSObject, NSToolbarDelegate, NSToolbarItemValid
         }
     }
 
+    func popoverDidClose(_ notification: Notification) {
+        if let popover = notification.object as? NSPopover {
+            coordinator?.downloadsPopoverDidClose(popover)
+        }
+    }
+
     // MARK: Actions
 
     @objc private func backAction() { coordinator?.goBack() }
@@ -615,11 +806,12 @@ final class MainToolbarDelegate: NSObject, NSToolbarDelegate, NSToolbarItemValid
     @objc private func providerSettingsAction() {
         coordinator?.openProviderSettings()
     }
-
-    @objc private func searchFieldChanged(_ sender: NSSearchField) {
-        let query = sender.stringValue
-        guard !query.isEmpty else { return }
-        coordinator?.findInPage(query, forward: true) { _ in }
+    @objc private func findAction() { coordinator?.showFindBar() }
+    @objc private func downloadsAction() { coordinator?.showDownloads() }
+    @objc private func switchProviderAction(_ sender: NSMenuItem) {
+        if let name = sender.representedObject as? String, let provider = LLMProvider(rawValue: name) {
+            coordinator?.switchProvider(to: provider)
+        }
     }
 
     @objc private func chatBarAction() {
@@ -648,18 +840,136 @@ final class MainToolbarDelegate: NSObject, NSToolbarDelegate, NSToolbarItemValid
         return item
     }
 
-    private func makeSearchItem(
-        _ identifier: NSToolbarItem.Identifier
-    ) -> NSSearchToolbarItem {
-        let item = NSSearchToolbarItem(itemIdentifier: identifier)
-        item.label = "Find"
-        item.paletteLabel = "Find"
-        item.toolTip = "Find on Page"
-        item.searchField.placeholderString = "Find on page"
-        item.searchField.sendsSearchStringImmediately = false
-        item.searchField.sendsWholeSearchString = false
-        item.searchField.target = self
-        item.searchField.action = #selector(searchFieldChanged(_:))
+    private func makeProviderItem() -> NSToolbarItem {
+        let button = NSPopUpButton(frame: .zero, pullsDown: true)
+        button.bezelStyle = .toolbar
+        button.addItem(withTitle: provider.displayName)
+        button.setAccessibilityLabel("Provider")
+        for choice in LLMProvider.allCases {
+            button.menu?.addItem(providerMenuItem(choice))
+        }
+        button.sizeToFit()
+
+        let item = NSToolbarItem(itemIdentifier: .aiProvider)
+        item.label = provider.displayName
+        item.paletteLabel = "Provider"
+        item.toolTip = "Switch Provider"
+        item.visibilityPriority = .high
+        item.view = button
+
+        let overflow = NSMenuItem(title: provider.displayName, action: nil, keyEquivalent: "")
+        let menu = NSMenu()
+        LLMProvider.allCases.forEach { menu.addItem(providerMenuItem($0)) }
+        overflow.submenu = menu
+        item.menuFormRepresentation = overflow
+        return item
+    }
+
+    private func providerMenuItem(_ choice: LLMProvider) -> NSMenuItem {
+        let item = menuItem(choice.displayName, action: #selector(switchProviderAction(_:)))
+        item.representedObject = choice.rawValue
+        item.state = choice == provider ? .on : .off
+        return item
+    }
+
+    private func makeDownloadsItem(isInserted: Bool) -> NSToolbarItem {
+        let item = makeItem(
+            .aiDownloads,
+            symbol: "arrow.down.circle",
+            label: "Downloads",
+            action: #selector(downloadsAction)
+        )
+        let button = NSButton(image: item.image ?? NSImage(), target: self, action: item.action)
+        button.bezelStyle = .toolbar
+        button.setAccessibilityLabel("Downloads")
+        button.sizeToFit()
+        item.view = button
+        item.menuFormRepresentation = menuItem("Downloads", action: #selector(downloadsAction))
+
+        if isInserted, let center = coordinator?.webViewModel.downloads {
+            observeDownloads(center, for: item)
+        }
+        return item
+    }
+
+    private func observeDownloads(_ center: DownloadCenter, for item: NSToolbarItem) {
+        let (active, fraction) = withObservationTracking {
+            let active = center.hasActiveDownloads
+            return (active, active ? center.activeFractionCompleted : nil)
+        } onChange: { [weak self, weak center, weak item] in
+            Task { @MainActor in
+                if let self, let center, let item {
+                    self.observeDownloads(center, for: item)
+                }
+            }
+        }
+        let badge: NSItemBadge?
+        let progress: String?
+        if let fraction, fraction.isFinite {
+            let percent = Int((fraction * 100).rounded())
+            badge = .text("\(percent)%")
+            progress = "\(percent)% complete"
+        } else if active {
+            badge = .indicator
+            progress = "In progress"
+        } else {
+            badge = nil
+            progress = nil
+        }
+        if item.badge != badge {
+            item.badge = badge
+        }
+        let toolTip = progress.map { "Downloads (\($0))" } ?? "Downloads"
+        if item.toolTip != toolTip {
+            item.toolTip = toolTip
+            item.view?.setAccessibilityHelp(progress)
+        }
+    }
+
+    private func makeMoreItem() -> NSToolbarItem {
+        let menu = NSMenu()
+        if capabilities.contains(.privateChat) {
+            menu.addItem(menuItem("Private Chat", symbol: "eye.slash", action: #selector(privateChatAction)))
+        }
+        if capabilities.contains(.sidebar) {
+            menu.addItem(menuItem("Toggle Sidebar", symbol: "sidebar.left", action: #selector(sidebarAction)))
+        }
+        if capabilities.contains(.projects) {
+            menu.addItem(menuItem("Projects", symbol: "folder", action: #selector(projectsAction)))
+        }
+        if capabilities.contains(.newProject) {
+            menu.addItem(menuItem("New Project", symbol: "folder.badge.plus", action: #selector(newProjectAction)))
+        }
+        if capabilities.contains(.claudeCode) {
+            menu.addItem(menuItem("Claude Code", symbol: "chevron.left.forwardslash.chevron.right", action: #selector(claudeCodeAction)))
+        }
+        if capabilities.contains(.providerSettings) {
+            menu.addItem(menuItem("\(provider.displayName) Settings", symbol: "gearshape", action: #selector(providerSettingsAction)))
+        }
+        menu.addItem(.separator())
+        menu.addItem(menuItem("Show Chat Bar", symbol: "bubble.left", action: #selector(chatBarAction)))
+
+        let item = NSMenuToolbarItem(itemIdentifier: .aiMore)
+        item.label = "More"
+        item.paletteLabel = "More"
+        item.toolTip = "More Actions"
+        item.image = NSImage(systemSymbolName: "ellipsis", accessibilityDescription: "More Actions")
+        item.menu = menu
+        item.showsIndicator = false
+        item.isBordered = true
+        return item
+    }
+
+    private func menuItem(
+        _ title: String,
+        symbol: String? = nil,
+        action: Selector
+    ) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+        item.target = self
+        if let symbol {
+            item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+        }
         return item
     }
 }

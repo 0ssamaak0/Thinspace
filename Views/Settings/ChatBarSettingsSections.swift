@@ -43,7 +43,10 @@ struct ChatBarSettingsSections: View {
                     SelectionCaptureService.shared.syncWithPreference()
                     // The only path in the app that can raise the system
                     // Accessibility prompt. Leaving this off never shows it.
-                    guard newValue else { return }
+                    guard newValue else {
+                        coordinator.webViewModel.cancelPendingComposerActions()
+                        return
+                    }
                     isAccessibilityTrusted =
                         SelectionCaptureService.shared.requestPermission()
                 }
@@ -71,11 +74,11 @@ struct ChatBarSettingsSections: View {
         } header: {
             Text("Text Capture")
         } footer: {
-            Text("When the Chat Bar opens, Thinspace reads whatever text you had selected in the app you were using and appends it, with the app and document name, to the message you send. Requires Accessibility permission.")
+            Text("Open the Chat Bar to quote selected text with its app and document name. Thinspace skips rich-text drafts, attachments and messages you’ve started typing. Requires Accessibility permission.")
         }
     }
 
     private func refreshAccessibilityStatus() {
-        isAccessibilityTrusted = SelectionCaptureService.shared.isTrusted
+        isAccessibilityTrusted = captureSelectedText && SelectionCaptureService.shared.isTrusted
     }
 }

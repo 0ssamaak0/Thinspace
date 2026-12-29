@@ -40,37 +40,31 @@ final class ConsoleLogHandler: NSObject, WKScriptMessageHandler {
     }
 }
 
-final class ConversationStateHandler: NSObject, WKScriptMessageHandler {
+private final class PageStateHandler: NSObject, WKScriptMessageHandler {
     weak var model: WebViewModel?
 
     func userContentController(
         _ userContentController: WKUserContentController,
         didReceive message: WKScriptMessage
     ) {
-        guard let body = message.body as? [String: Any],
-              let inConversation = body["inConversation"] as? Bool else { return }
-        // WKScriptMessageHandler is main-actor in the SDK, so no hop is needed.
-        // Identity guard matches the KVO callbacks: a message enqueued against
-        // an outgoing WebView during a provider switch must not be applied to
-        // the new session. Assumes a single handler-bearing WebView — a future
-        // popup/auth window's messages would be silently swallowed here.
-        guard let model, message.webView === model.wkWebView else { return }
-        model.handleConversationState(inConversation)
-    }
-}
-
-final class PrivateChatStateHandler: NSObject, WKScriptMessageHandler {
-    weak var model: WebViewModel?
-
-    func userContentController(
-        _ userContentController: WKUserContentController,
-        didReceive message: WKScriptMessage
-    ) {
-        guard let body = message.body as? [String: Any],
-              let inPrivateChat = body["inPrivateChat"] as? Bool else { return }
-        // Same identity guard as ConversationStateHandler, for the same reason.
-        guard let model, message.webView === model.wkWebView else { return }
-        model.handlePrivateChatState(inPrivateChat)
+        // Ignore outgoing sessions, embedded frames and sign-in pages.
+        guard let model, message.webView === model.wkWebView,
+              message.frameInfo.isMainFrame,
+              model.isProviderHost(message.frameInfo.securityOrigin.host) else { return }
+        guard let body = message.body as? [String: Bool] else { return }
+        switch message.name {
+        case UserScripts.conversationStateHandler:
+            if let state = body["inConversation"] { model.handleConversationState(state) }
+        case UserScripts.privateChatStateHandler:
+            if body["activationFailed"] == true {
+                model.privateChatActivationFailed()
+            } else if let state = body["inPrivateChat"] {
+                model.handlePrivateChatState(state)
+            }
+        case UserScripts.composerFocusHandler:
+            if body["focused"] == true { InteractionMetrics.shared.didFocus() }
+        default: break
+        }
     }
 }
 
@@ -102,7 +96,24 @@ final class WebViewModel {
     private(set) var isAtHome = true
     private(set) var isLoading = true
     private(set) var isInConversation = false
-    private(set) var isInPrivateChat = false
+    private(set) var privateChatStatus = PrivateChatStatus.inactive {
+        didSet {
+            if (oldValue == .active) != isInPrivateChat {
+                endingPrivateChat = false
+                onPrivateChatStateChanged?(isInPrivateChat)
+            }
+        }
+    }
+    var isInPrivateChat: Bool { privateChatStatus == .active }
+    private(set) var endingPrivateChat = false
+    private(set) var loadProgress: Double = 0
+    private(set) var loadFailure: BrowserFailure?
+    private(set) var pageTitle = ""
+    var windowTitle: String {
+        if isInPrivateChat { return "Private Chat" }
+        return isInConversation && !pageTitle.isEmpty ? pageTitle : "Thinspace"
+    }
+    let downloads = DownloadCenter()
     private(set) var isSuspended = false
 
     var onConversationStarted: (() -> Void)?
@@ -114,13 +125,21 @@ final class WebViewModel {
     var onDidSuspend: (() -> Void)?
 
     private var adapter: any ProviderAdapter
-    private let conversationStateHandler: ConversationStateHandler
-    private let privateChatStateHandler: PrivateChatStateHandler
+    private let pageStateHandler: PageStateHandler
+    // Navigation starts before SwiftUI mounts either host. A session-owned
+    // delegate also keeps downloads and pending sheets alive during a move.
+    @ObservationIgnored private lazy var browserCoordinator =
+        BrowserWebView.Delegate(webViewModel: self)
+    private var titleObserver: NSKeyValueObservation?
+    private var progressObserver: NSKeyValueObservation?
+    private var privateChatTimeout: Task<Void, Never>?
+    private var documentCommitted = false
     private var backObserver: NSKeyValueObservation?
     private var forwardObserver: NSKeyValueObservation?
     private var urlObserver: NSKeyValueObservation?
     private var loadingObserver: NSKeyValueObservation?
     private var inactivityTimer: Timer?
+    private var waitingForDownload = false
     private var occlusionObserver: NSObjectProtocol?
     private var backgroundCountdown = BackgroundSessionCountdown()
     private var suspendedURL: URL?
@@ -143,38 +162,39 @@ final class WebViewModel {
     private var hosts: [WeakBrowserContainer] = []
     @ObservationIgnored
     private var hostOwner: WeakBrowserContainer?
-    /// A summon that races a page load parks its composer actions here; the
-    /// load completion delivers them, since the in-page bridges do not exist
-    /// until the provider document has committed. Covers the idle-resume path,
-    /// where the first ⌥Space otherwise silently dropped the captured text.
+    /// One generation per summon and destination. Native selection reads can
+    /// finish after a reload, a new chat or dismissal. Only the initial page
+    /// commit on a cold summon may inherit the pending request.
+    @ObservationIgnored private(set) var composerGeneration = 0
+    private var composerRequested = false
     private var pendingSelection: CapturedSelection?
     private var pendingFocus = false
 
-    init(provider requestedProvider: LLMProvider? = nil) {
+    init(provider requestedProvider: LLMProvider? = nil, preload: Bool = true) {
         let storedProvider = UserDefaults.standard
             .string(forKey: LLMProvider.defaultsKey)
             .flatMap(LLMProvider.init(rawValue:))
         let selectedProvider = requestedProvider ?? storedProvider ?? .claude
         let selectedAdapter = ProviderAdapters.adapter(for: selectedProvider)
-        let conversationHandler = ConversationStateHandler()
-        let privateChatHandler = PrivateChatStateHandler()
+        let handler = PageStateHandler()
 
         provider = selectedProvider
         adapter = selectedAdapter
-        conversationStateHandler = conversationHandler
-        privateChatStateHandler = privateChatHandler
+        pageStateHandler = handler
         wkWebView = Self.makeFullWebView(
             provider: selectedProvider,
             adapter: selectedAdapter,
-            conversationStateHandler: conversationHandler,
-            privateChatStateHandler: privateChatHandler
+            handler: handler
         )
 
-        conversationStateHandler.model = self
-        privateChatStateHandler.model = self
-        UserDefaults.standard.set(selectedProvider.rawValue, forKey: LLMProvider.defaultsKey)
+        pageStateHandler.model = self
         setupObservers()
-        loadHome()
+        if preload {
+            UserDefaults.standard.set(selectedProvider.rawValue, forKey: LLMProvider.defaultsKey)
+            loadHome()
+        } else {
+            isLoading = false
+        }
         resetInactivityTimer()
         observeOcclusionChanges()
     }
@@ -186,6 +206,7 @@ final class WebViewModel {
     deinit {
         MainActor.assumeIsolated {
             inactivityTimer?.invalidate()
+            privateChatTimeout?.cancel()
             if let occlusionObserver {
                 NotificationCenter.default.removeObserver(occlusionObserver)
             }
@@ -218,8 +239,7 @@ final class WebViewModel {
         wkWebView = Self.makeFullWebView(
             provider: newProvider,
             adapter: adapter,
-            conversationStateHandler: conversationStateHandler,
-            privateChatStateHandler: privateChatStateHandler
+            handler: pageStateHandler
         )
         setupObservers()
         notifyHostsOfWebViewChange()
@@ -243,9 +263,7 @@ final class WebViewModel {
         }
 
         group.notify(queue: .main) { [weak self] in
-            if let self {
-                self.rebuildActiveSessionAndLoadHome()
-            }
+            self?.rebuildActiveSessionAndLoadHome()
             completion()
         }
     }
@@ -254,22 +272,27 @@ final class WebViewModel {
 
     func loadHome() {
         resumeIfSuspended()
-        pendingPrivateChatProvider = nil
+        cancelPrivateChatRequest()
         isAtHome = true
         canGoBack = false
         isInConversation = false
-        handlePrivateChatState(false)
-        wkWebView.load(URLRequest(url: adapter.homeURL))
+        loadPage(adapter.homeURL)
     }
 
-    // Navigating away abandons a private-chat request that was waiting for the
-    // home page to finish loading. Leaving it armed would activate the private
-    // chat unprompted the next time the user happened to reach a home surface.
+    private func loadPage(_ url: URL) {
+        cancelPendingComposerActions()
+        documentCommitted = false
+        loadFailure = nil
+        loadProgress = 0
+        isLoading = true
+        wkWebView.load(URLRequest(url: url))
+    }
 
     func goBack() {
         resumeIfSuspended()
         guard wkWebView.canGoBack else { return }
-        pendingPrivateChatProvider = nil
+        cancelPendingComposerActions()
+        cancelPrivateChatRequest()
         isAtHome = false
         wkWebView.goBack()
     }
@@ -277,44 +300,63 @@ final class WebViewModel {
     func goForward() {
         resumeIfSuspended()
         guard wkWebView.canGoForward else { return }
-        pendingPrivateChatProvider = nil
+        cancelPendingComposerActions()
+        cancelPrivateChatRequest()
         wkWebView.goForward()
     }
 
     func reload() {
         resumeIfSuspended()
-        pendingPrivateChatProvider = nil
-        wkWebView.reload()
+        cancelPendingComposerActions()
+        cancelPrivateChatRequest()
+        if let failure = loadFailure {
+            loadPage(failure.retryURL ?? adapter.homeURL)
+        } else {
+            wkWebView.reload()
+        }
     }
 
     func openNewChat() {
+        guard !endingPrivateChat else { return }
         resumeIfSuspended()
-        pendingPrivateChatProvider = nil
-        let wasInPrivateChat = isInPrivateChat
-        handlePrivateChatState(false)
-        if wasInPrivateChat {
+        cancelPendingComposerActions()
+        cancelPrivateChatRequest()
+        if !documentCommitted || wkWebView.isLoading || loadFailure != nil {
+            loadHome()
+        } else if isInPrivateChat {
+            endingPrivateChat = true
+            privateChatTimeout = Task { @MainActor [weak self] in
+                do { try await Task.sleep(for: .seconds(8)) } catch { return }
+                guard let self, self.endingPrivateChat else { return }
+                self.endingPrivateChat = false
+            }
             adapter.exitPrivateChat(in: wkWebView)
         } else {
             adapter.openNewChat(in: wkWebView)
         }
     }
 
+    func startOrExitPrivateChat() {
+        if isInPrivateChat { openNewChat() } else { openPrivateChat() }
+    }
+
     func openPrivateChat() {
         resumeIfSuspended()
-        guard capabilities.contains(.privateChat) else { return }
-        guard !isInPrivateChat else { return }
+        guard capabilities.contains(.privateChat), !isInPrivateChat,
+              privateChatStatus != .requesting else { return }
 
-        if adapter.privateChatStartsAtHome {
-            if let url = wkWebView.url,
-               adapter.isHomeSurface(url),
-               !wkWebView.isLoading {
-                adapter.activatePrivateChat(in: wkWebView)
-            } else {
-                pendingPrivateChatProvider = provider
-                isAtHome = true
-                canGoBack = false
-                wkWebView.load(URLRequest(url: adapter.homeURL))
-            }
+        cancelPendingComposerActions()
+        privateChatStatus = .requesting
+        privateChatTimeout = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: .seconds(12)) } catch { return }
+            self?.privateChatActivationFailed()
+        }
+        let atHome = wkWebView.url.map(adapter.isHomeSurface) == true
+        if loadFailure != nil || (adapter.privateChatStartsAtHome && !atHome) {
+            pendingPrivateChatProvider = provider
+            loadPage(adapter.homeURL)
+        } else if !documentCommitted || wkWebView.isLoading {
+            pendingPrivateChatProvider = provider
         } else {
             adapter.activatePrivateChat(in: wkWebView)
         }
@@ -335,15 +377,15 @@ final class WebViewModel {
     func loadProjects() {
         resumeIfSuspended()
         guard capabilities.contains(.projects), let url = adapter.projectsURL() else { return }
-        handlePrivateChatState(false)
-        wkWebView.load(URLRequest(url: url))
+        cancelPrivateChatRequest()
+        loadPage(url)
     }
 
     func loadClaudeCode() {
         resumeIfSuspended()
         guard capabilities.contains(.claudeCode), let url = adapter.codeURL() else { return }
-        handlePrivateChatState(false)
-        wkWebView.load(URLRequest(url: url))
+        cancelPrivateChatRequest()
+        loadPage(url)
     }
 
     func openProviderSettings() {
@@ -371,24 +413,54 @@ final class WebViewModel {
         }
     }
 
-    func focusComposer() {
-        resumeIfSuspended()
-        if wkWebView.url == nil || wkWebView.isLoading {
-            pendingFocus = true
-            return
-        }
-        adapter.focusComposer(in: wkWebView)
+    func clearFind() {
+        guard !isSuspended else { return }
+        wkWebView.find("", configuration: WKFindConfiguration()) { _ in }
     }
 
-    // MARK: - Captured selection
+    /// Never exchange drafts across providers. If the editor cannot be
+    /// inspected safely, let the user decide whether to discard the page.
+    func hasUnsentDraft() async -> Bool {
+        guard !isSuspended else { return false }
+        if pendingSelection != nil { return true }
+        let view = wkWebView
+        guard let url = view.url, adapter.classify(url) == .application else { return false }
+        let result = try? await view.evaluateJavaScript("window.__thinspaceHasUnsentDraft?.() ?? true")
+        guard view === wkWebView, view.url == url else { return true }
+        return result as? Bool ?? true
+    }
 
-    /// Adds the captured selection to the composer, leaving the caret above it.
-    func insertCapturedSelection(_ selection: CapturedSelection) {
-        if wkWebView.url == nil || wkWebView.isLoading {
-            pendingSelection = selection
-            return
-        }
-        performInsertCapturedSelection(selection)
+    func beginComposerSession() -> Int {
+        cancelPendingComposerActions()
+        return composerGeneration
+    }
+
+    func focusComposer() {
+        resumeIfSuspended()
+        composerRequested = true
+        pendingFocus = true
+        flushPendingComposerActions()
+    }
+
+    func insertCapturedSelection(_ selection: CapturedSelection, generation: Int) {
+        guard generation == composerGeneration else { return }
+        pendingSelection = selection
+        flushPendingComposerActions()
+    }
+
+    func cancelDialog(in window: NSWindow) {
+        guard wkWebView.window === window else { return }
+        browserCoordinator.cancelDialog(for: wkWebView)
+    }
+
+    func cancelPendingComposerActions() {
+        composerGeneration += 1
+        pendingSelection = nil
+        pendingFocus = false
+        let needsCancellation = documentCommitted && composerRequested
+        composerRequested = false
+        guard needsCancellation else { return }
+        wkWebView.evaluateJavaScript("window.__thinspaceCancelComposerActions?.()", completionHandler: nil)
     }
 
     private func performInsertCapturedSelection(_ selection: CapturedSelection) {
@@ -410,6 +482,14 @@ final class WebViewModel {
     }
 
     private func flushPendingComposerActions() {
+        guard documentCommitted, pendingFocus || pendingSelection != nil else { return }
+        // Never send a selection to an authentication page or subframe.
+        guard let url = wkWebView.url, url.scheme == "https",
+              adapter.classify(url) == .application else {
+            pendingFocus = false
+            pendingSelection = nil
+            return
+        }
         if pendingFocus {
             pendingFocus = false
             adapter.focusComposer(in: wkWebView)
@@ -429,6 +509,10 @@ final class WebViewModel {
         return adapter.classify(url) == .external
     }
 
+    func isProviderHost(_ host: String) -> Bool {
+        adapter.applicationHosts.contains(host)
+    }
+
     func allowsMediaCapture(from host: String) -> Bool {
         adapter.allowsMediaCapture(from: host)
     }
@@ -436,17 +520,113 @@ final class WebViewModel {
     // MARK: - Conversation state
 
     func handleConversationState(_ inConversation: Bool) {
-        let wasInConversation = isInConversation
+        guard isInConversation != inConversation else { return }
         isInConversation = inConversation
-        if !wasInConversation && inConversation {
+        if inConversation {
             onConversationStarted?()
         }
     }
 
     func handlePrivateChatState(_ inPrivateChat: Bool) {
-        guard isInPrivateChat != inPrivateChat else { return }
-        isInPrivateChat = inPrivateChat
-        onPrivateChatStateChanged?(inPrivateChat)
+        if inPrivateChat {
+            guard !endingPrivateChat else { return }
+            privateChatTimeout?.cancel()
+            pendingPrivateChatProvider = nil
+            if !isInPrivateChat { privateChatStatus = .active }
+        } else if isInPrivateChat {
+            privateChatStatus = .inactive
+        }
+    }
+
+    private func cancelPrivateChatRequest() {
+        endingPrivateChat = false
+        pendingPrivateChatProvider = nil
+        privateChatTimeout?.cancel()
+        privateChatTimeout = nil
+        if privateChatStatus == .requesting && documentCommitted {
+            wkWebView.evaluateJavaScript("window.__thinspaceCancelPrivateChatActivation?.()", completionHandler: nil)
+        }
+        if privateChatStatus == .unconfirmed || privateChatStatus == .requesting {
+            privateChatStatus = .inactive
+        }
+    }
+
+    func privateChatActivationFailed() {
+        guard privateChatStatus == .requesting else { return }
+        cancelPrivateChatRequest()
+        privateChatStatus = .unconfirmed
+    }
+
+    func dismissPrivateChatWarning() {
+        if privateChatStatus == .unconfirmed { privateChatStatus = .inactive }
+    }
+
+    // MARK: - Main-frame navigation
+
+    func navigationDidStart(_ webView: WKWebView) {
+        guard webView === wkWebView else { return }
+        if documentCommitted { cancelPendingComposerActions() }
+        loadFailure = nil
+        loadProgress = 0
+        isLoading = true
+        documentCommitted = false
+    }
+
+    func navigationDidCommit(_ webView: WKWebView) {
+        guard webView === wkWebView else { return }
+        let home = webView.url.map(adapter.isHomeSurface) == true
+        if isInPrivateChat { privateChatStatus = .inactive }
+        documentCommitted = true
+        isAtHome = home
+        refreshTitle()
+        // The script is installed at document start. Let it watch for the
+        // editor immediately, without waiting for images or other resources.
+        flushPendingComposerActions()
+    }
+
+    func navigationDidFinish(_ webView: WKWebView) {
+        guard webView === wkWebView else { return }
+        isLoading = false
+        loadProgress = 1
+        refreshTitle()
+        performPendingPrivateChatIfReady()
+    }
+
+    func navigationDidFail(_ webView: WKWebView, error: Error) {
+        guard webView === wkWebView else { return }
+        guard let failure = BrowserFailure.navigation(error, fallback: webView.url, adapter: adapter) else {
+            // A cancelled provisional load leaves the current document intact.
+            if !webView.isLoading, webView.url != nil {
+                documentCommitted = true
+                flushPendingComposerActions()
+            }
+            return
+        }
+        showFailure(failure)
+    }
+
+    func contentProcessDidTerminate(_ webView: WKWebView) {
+        guard webView === wkWebView else { return }
+        showFailure(.terminated(webView.url, adapter: adapter))
+    }
+
+    private func showFailure(_ failure: BrowserFailure) {
+        if let window = wkWebView.window, let responder = window.firstResponder as? NSView,
+           responder === wkWebView || responder.isDescendant(of: wkWebView) {
+            window.makeFirstResponder(nil)
+        }
+        documentCommitted = false
+        loadFailure = failure
+        isLoading = false
+        pageTitle = ""
+        cancelPendingComposerActions()
+        cancelPrivateChatRequest()
+        privateChatStatus = .inactive
+    }
+
+    private func refreshTitle() {
+        let title = wkWebView.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if title != pageTitle { pageTitle = title }
     }
 
     // MARK: - Inactivity suspension
@@ -467,6 +647,7 @@ final class WebViewModel {
             now: ProcessInfo.processInfo.systemUptime
         ) else { return }
         guard remaining > 0 else {
+            guard !deferSuspensionForDownload() else { return }
             suspend()
             onDidSuspend?()
             return
@@ -479,6 +660,22 @@ final class WebViewModel {
                 self?.updateSessionVisibility()
             }
         }
+    }
+
+    private func deferSuspensionForDownload() -> Bool {
+        guard downloads.hasActiveDownloads else { return false }
+        if !waitingForDownload {
+            waitingForDownload = true
+            withObservationTracking {
+                _ = downloads.hasActiveDownloads
+            } onChange: { [weak self] in
+                Task { @MainActor in
+                    self?.waitingForDownload = false
+                    self?.updateSessionVisibility()
+                }
+            }
+        }
+        return true
     }
 
     /// Start the countdown when the app leaves view, and restore a suspended
@@ -551,8 +748,7 @@ final class WebViewModel {
         wkWebView = Self.makeFullWebView(
             provider: provider,
             adapter: adapter,
-            conversationStateHandler: conversationStateHandler,
-            privateChatStateHandler: privateChatStateHandler
+            handler: pageStateHandler
         )
         setupObservers()
         wkWebView.load(URLRequest(url: restoredURL))
@@ -595,13 +791,11 @@ final class WebViewModel {
         wkWebView = Self.makeFullWebView(
             provider: provider,
             adapter: adapter,
-            conversationStateHandler: conversationStateHandler,
-            privateChatStateHandler: privateChatStateHandler
+            handler: pageStateHandler
         )
         setupObservers()
         notifyHostsOfWebViewChange()
-        wkWebView.load(URLRequest(url: adapter.homeURL))
-        resetInactivityTimer()
+        loadHome()
     }
 
     // MARK: - Host registry
@@ -640,17 +834,23 @@ final class WebViewModel {
         isAtHome = true
         isLoading = loading
         isInConversation = false
-        pendingSelection = nil
-        pendingFocus = false
-        handlePrivateChatState(false)
+        documentCommitted = false
+        cancelPendingComposerActions()
+        pageTitle = ""
+        loadFailure = nil
+        loadProgress = 0
+        cancelPrivateChatRequest()
+        privateChatStatus = .inactive
     }
 
     private func detachAndStop(_ webView: WKWebView) {
+        browserCoordinator.cancelDialog(for: webView)
         webView.stopLoading()
         webView.removeFromSuperview()
         webView.navigationDelegate = nil
         webView.uiDelegate = nil
         let controller = webView.configuration.userContentController
+        controller.removeScriptMessageHandler(forName: UserScripts.composerFocusHandler)
         controller.removeScriptMessageHandler(forName: UserScripts.conversationStateHandler)
         controller.removeScriptMessageHandler(forName: UserScripts.privateChatStateHandler)
         #if DEBUG
@@ -662,8 +862,7 @@ final class WebViewModel {
     private static func makeFullWebView(
         provider: LLMProvider,
         adapter: any ProviderAdapter,
-        conversationStateHandler: ConversationStateHandler,
-        privateChatStateHandler: PrivateChatStateHandler
+        handler: PageStateHandler
     ) -> WKWebView {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = websiteDataStore(for: provider)
@@ -674,14 +873,10 @@ final class WebViewModel {
         for script in UserScripts.createAllScripts(for: adapter) {
             configuration.userContentController.addUserScript(script)
         }
-        configuration.userContentController.add(
-            conversationStateHandler,
-            name: UserScripts.conversationStateHandler
-        )
-        configuration.userContentController.add(
-            privateChatStateHandler,
-            name: UserScripts.privateChatStateHandler
-        )
+        for name in [UserScripts.conversationStateHandler, UserScripts.privateChatStateHandler,
+                     UserScripts.composerFocusHandler] {
+            configuration.userContentController.add(handler, name: name)
+        }
         #if DEBUG
         configuration.userContentController.add(
             ConsoleLogHandler(),
@@ -733,6 +928,10 @@ final class WebViewModel {
     }
 
     private func teardownObservers() {
+        titleObserver?.invalidate()
+        progressObserver?.invalidate()
+        titleObserver = nil
+        progressObserver = nil
         backObserver?.invalidate()
         forwardObserver?.invalidate()
         urlObserver?.invalidate()
@@ -745,6 +944,22 @@ final class WebViewModel {
 
     private func setupObservers() {
         teardownObservers()
+
+        wkWebView.navigationDelegate = browserCoordinator
+        wkWebView.uiDelegate = browserCoordinator
+        titleObserver = wkWebView.observe(\.title, options: [.new]) { [weak self] view, _ in
+            DispatchQueue.main.async {
+                guard let self, view === self.wkWebView, self.documentCommitted else { return }
+                self.refreshTitle()
+            }
+        }
+        progressObserver = wkWebView.observe(\.estimatedProgress, options: [.new]) { [weak self] view, _ in
+            DispatchQueue.main.async {
+                guard let self, view === self.wkWebView, self.isLoading else { return }
+                let progress = view.estimatedProgress
+                if progress != self.loadProgress { self.loadProgress = progress }
+            }
+        }
 
         // Change deliveries only. Every caller registers these against a freshly
         // built WKWebView whose state the model has already seeded —
@@ -778,11 +993,9 @@ final class WebViewModel {
             [weak self] webView, _ in
             DispatchQueue.main.async {
                 guard let self, webView === self.wkWebView else { return }
-                let isLoading = webView.isLoading
-                if isLoading != self.isLoading { self.isLoading = isLoading }
-                if !webView.isLoading {
-                    self.performPendingPrivateChatIfReady()
-                    self.flushPendingComposerActions()
+                let isLoading = webView.isLoading && self.loadFailure == nil
+                if isLoading != self.isLoading {
+                    self.isLoading = isLoading
                 }
             }
         }
@@ -799,9 +1012,9 @@ final class WebViewModel {
     }
 
     private func performPendingPrivateChatIfReady() {
-        guard pendingPrivateChatProvider == provider,
-              let url = wkWebView.url,
-              adapter.isHomeSurface(url) else { return }
+        guard pendingPrivateChatProvider == provider, privateChatStatus == .requesting,
+              let url = wkWebView.url, adapter.classify(url) == .application,
+              !adapter.privateChatStartsAtHome || adapter.isHomeSurface(url) else { return }
         pendingPrivateChatProvider = nil
         adapter.activatePrivateChat(in: wkWebView)
     }

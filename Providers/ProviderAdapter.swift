@@ -53,7 +53,15 @@ protocol ProviderAdapter {
     var mediaHosts: HostPolicy { get }
     var conversationObserverSource: String { get }
     var privateChatObserverSource: String { get }
+    var privateChatControlSelectors: [String] { get }
+    var privateChatMenuToggleSelectors: [String] { get }
+    var privateChatMenuCloseSelectors: [String] { get }
+    var privateChatMenuItemSelector: String { get }
     var privateChatStartsAtHome: Bool { get }
+    var composerRoute: String { get }
+    var composerSelectors: [String] { get }
+    var composerContainerSelector: String { get }
+    var composerAttachmentSelector: String { get }
 
     func page(for url: URL) -> ProviderPage
     func openNewChat(in webView: WKWebView)
@@ -89,24 +97,31 @@ enum ProviderJS {
         return (value || '').replace(/\s+/g, ' ').trim();
     }
     """#
-}
 
-/// The verb a `retryingActionScript` performs on the first selector match. An
-/// enum rather than a free-form string so no caller can interpolate arbitrary
-/// JavaScript into the generated source.
-enum RetryAction {
-    case focus
-    case click
+    static func applicationGuard(_ policy: HostPolicy) -> String {
+        let exact = policy.exactHosts.sorted().map(quote).joined(separator: ", ")
+        let suffixes = policy.domainSuffixes.sorted().map(quote).joined(separator: ", ")
+        return #"""
+        const host = window.location.hostname.toLowerCase().replace(/\.+$/, '');
+        if (!['https:', 'http:'].includes(window.location.protocol) ||
+            (![\#(exact)].includes(host) &&
+                ![\#(suffixes)].some(domain => host === domain || host.endsWith('.' + domain)))) return;
+        """#
+    }
 
-    /// Local variable name and method call match the historical per-adapter
-    /// scripts byte for byte.
-    var variableName: String { self == .focus ? "input" : "button" }
-    var invocation: String { self == .focus ? "focus" : "click" }
+    static func quote(_ value: String) -> String {
+        guard let data = try? JSONSerialization.data(withJSONObject: [value]),
+              let json = String(data: data, encoding: .utf8) else { return "\"\"" }
+        return String(json.dropFirst().dropLast())
+    }
 }
 
 extension ProviderAdapter {
     var capabilities: ProviderCapabilities { provider.capabilities }
     var privateChatStartsAtHome: Bool { false }
+    var privateChatMenuToggleSelectors: [String] { [] }
+    var privateChatMenuCloseSelectors: [String] { [] }
+    var privateChatMenuItemSelector: String { "" }
 
     /// All three providers bind ⌘⇧O to a new chat. A provider that does not
     /// should override this rather than inherit a keystroke that means
@@ -114,12 +129,20 @@ extension ProviderAdapter {
     func openNewChat(in webView: WKWebView) {
         dispatchKeyboardShortcut(
             key: "o", code: "KeyO", keyCode: 79, shift: true,
-            privateChatState: false, in: webView
+            refreshPrivateChat: true, in: webView
         )
     }
 
     func exitPrivateChat(in webView: WKWebView) {
         openNewChat(in: webView)
+    }
+
+    func activatePrivateChat(in webView: WKWebView) {
+        runJavaScript(
+            "window.__thinspaceActivatePrivateChat?.() ?? false",
+            named: "open private chat",
+            in: webView
+        )
     }
 
     func classify(_ url: URL) -> ProviderURLClassification {
@@ -162,6 +185,13 @@ extension ProviderAdapter {
     func projectsURL() -> URL? { nil }
     func codeURL() -> URL? { nil }
     func openProviderSettings(in webView: WKWebView) {}
+    func focusComposer(in webView: WKWebView) {
+        runJavaScript(
+            "window.__thinspaceFocusComposer?.() ?? false",
+            named: "focus composer",
+            in: webView
+        )
+    }
 
     func runJavaScript(_ source: String, named action: String, in webView: WKWebView) {
         webView.evaluateJavaScript(source) { result, error in
@@ -181,65 +211,36 @@ extension ProviderAdapter {
         keyCode: Int,
         shift: Bool,
         meta: Bool = true,
-        privateChatState: Bool? = nil,
+        refreshPrivateChat: Bool = false,
         in webView: WKWebView
     ) {
-        let privateChatPrelude: String
-        if let privateChatState {
-            privateChatPrelude = """
-            if (window.__thinspaceSetPrivateChatState) {
-                window.__thinspaceSetPrivateChatState(\(privateChatState ? "true" : "false"));
-            }
-            """
-        } else {
-            privateChatPrelude = ""
-        }
-
         let source = """
         (function() {
-            \(privateChatPrelude)
-            function makeEvent() {
-                return new KeyboardEvent('keydown', {
-                    key: \(Self.javaScriptString(key)),
-                    code: \(Self.javaScriptString(code)),
-                    keyCode: \(keyCode),
-                    which: \(keyCode),
-                    shiftKey: \(shift ? "true" : "false"),
-                    metaKey: \(meta ? "true" : "false"),
-                    ctrlKey: false,
-                    altKey: false,
-                    bubbles: true,
-                    cancelable: true,
-                    composed: true
-                });
-            }
-            const targets = [document.activeElement, document, document.body, window];
-            let dispatched = false;
-            for (const target of targets) {
-                if (target && typeof target.dispatchEvent === 'function') {
-                    dispatched = target.dispatchEvent(makeEvent()) || dispatched;
-                }
-            }
+            \(refreshPrivateChat ? "window.__thinspaceRefreshPrivateChatState?.();" : "")
+            const target = document.activeElement || document.body || document;
+            const dispatched = target.dispatchEvent(new KeyboardEvent('keydown', {
+                key: \(Self.javaScriptString(key)),
+                code: \(Self.javaScriptString(code)),
+                keyCode: \(keyCode),
+                which: \(keyCode),
+                shiftKey: \(shift ? "true" : "false"),
+                metaKey: \(meta ? "true" : "false"),
+                ctrlKey: false,
+                altKey: false,
+                bubbles: true,
+                cancelable: true,
+                composed: true
+            }));
             return dispatched;
         })();
         """
         runJavaScript(source, named: "keyboard shortcut \(code)", in: webView)
     }
 
-    /// Retry-until-found skeleton shared by the provider actions that must
-    /// wait for an SPA to render its control. The first selector that matches
-    /// wins; a miss retries on a fixed budget and then gives up silently,
-    /// exactly as the per-adapter copies this replaces did.
-    func retryingActionScript(
-        selectors: [String],
-        action: RetryAction,
-        tries: Int = 40,
-        interval: Int = 75
-    ) -> String {
+    func retryingClickScript(selectors: [String]) -> String {
         let encoded = selectors
             .map { "        \(Self.javaScriptString($0))" }
             .joined(separator: ",\n")
-        let variable = action.variableName
         return """
         (function() {
             const selectors = [
@@ -248,10 +249,10 @@ extension ProviderAdapter {
             let tries = 0;
             function attempt() {
                 for (const selector of selectors) {
-                    const \(variable) = document.querySelector(selector);
-                    if (\(variable)) { \(variable).\(action.invocation)(); return; }
+                    const button = document.querySelector(selector);
+                    if (button) { button.click(); return; }
                 }
-                if (++tries < \(tries)) setTimeout(attempt, \(interval));
+                if (++tries < 40) setTimeout(attempt, 75);
             }
             attempt();
             return true;
@@ -260,9 +261,7 @@ extension ProviderAdapter {
     }
 
     static func javaScriptString(_ value: String) -> String {
-        guard let data = try? JSONSerialization.data(withJSONObject: [value]),
-              let json = String(data: data, encoding: .utf8) else { return "\"\"" }
-        return String(json.dropFirst().dropLast())
+        ProviderJS.quote(value)
     }
 
 }

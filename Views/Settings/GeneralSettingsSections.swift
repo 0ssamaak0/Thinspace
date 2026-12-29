@@ -28,10 +28,11 @@ struct GeneralSettingsSections: View {
                 }
             }
             .pickerStyle(.segmented)
+            .disabled(coordinator.isConfirmingProviderSwitch)
         } header: {
             Text("Provider")
         } footer: {
-            Text("Switching opens the selected provider's home page. Each provider keeps its own sign-in.")
+            Text("Each provider keeps its own sign-in. Thinspace asks before discarding an unsent draft.")
         }
 
         Section {

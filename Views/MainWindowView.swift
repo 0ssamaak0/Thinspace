@@ -13,31 +13,22 @@ struct MainWindowView: View {
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
-        ZStack(alignment: .topTrailing) {
-            BrowserWebView(webViewModel: coordinator.webViewModel)
-
-            if coordinator.webViewModel.isLoading {
-                ProgressView()
-                    .controlSize(.small)
-                    .padding(12)
-                    .allowsHitTesting(false)
+        BrowserSurface(model: coordinator.webViewModel)
+            .navigationTitle(coordinator.webViewModel.windowTitle)
+            // The provider page starts below the toolbar. Only the backing
+            // extends under the glass.
+            .background {
+                Color(nsColor: .windowBackgroundColor)
+                    .ignoresSafeArea()
             }
-        }
-        // The stack itself respects the safe area, so the provider page starts
-        // below the toolbar instead of sliding under it. Only the backing fills
-        // the full window, giving the glass toolbar a surface to sit on.
-        .background {
-            Color(nsColor: .windowBackgroundColor)
-                .ignoresSafeArea()
-        }
-        .background(WindowAccessor { window in
-            coordinator.attachMainToolbar(to: window)
-        })
-        .onAppear {
-            coordinator.openWindowAction = { id in
-                openWindow(id: id)
+            .background(WindowAccessor { window in
+                coordinator.attachMainToolbar(to: window)
+            })
+            .onAppear {
+                coordinator.openWindowAction = { id in
+                    openWindow(id: id)
+                }
             }
-        }
     }
 }
 

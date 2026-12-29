@@ -50,7 +50,7 @@ struct ThinspaceApp: App {
             width: Constants.mainWindowDefaultWidth,
             height: Constants.mainWindowDefaultHeight
         )
-        .windowToolbarStyle(.unified(showsTitle: false))
+        .windowToolbarStyle(.unified(showsTitle: true))
         .commands {
             CommandGroup(replacing: .newItem) {
                 Button {
@@ -59,13 +59,16 @@ struct ThinspaceApp: App {
                     Label("New Chat", systemImage: "plus")
                 }
                 .keyboardShortcut("n", modifiers: .command)
+                .disabled(!coordinator.capabilities.contains(.newChat))
 
                 Button {
-                    coordinator.openPrivateChat()
+                    coordinator.togglePrivateChat()
                 } label: {
-                    Label("Private Chat", systemImage: "eye.slash")
+                    Label(coordinator.webViewModel.isInPrivateChat ? "Exit Private Chat" : "Private Chat",
+                          systemImage: "eye.slash")
                 }
                 .keyboardShortcut("n", modifiers: [.command, .shift])
+                .disabled(!coordinator.capabilities.contains(.privateChat))
 
                 Button {
                     coordinator.toggleSidebar()
@@ -73,6 +76,7 @@ struct ThinspaceApp: App {
                     Label("Toggle Sidebar", systemImage: "sidebar.left")
                 }
                 .keyboardShortcut(".", modifiers: .command)
+                .disabled(!coordinator.capabilities.contains(.sidebar))
 
                 if coordinator.capabilities.contains(.newProject) {
                     Divider()
@@ -114,11 +118,36 @@ struct ThinspaceApp: App {
 
             CommandGroup(after: .textEditing) {
                 Button {
-                    coordinator.focusToolbarSearch()
+                    coordinator.showFindBar()
                 } label: {
                     Label("Find on Page", systemImage: "magnifyingglass")
                 }
                 .keyboardShortcut("f", modifiers: .command)
+
+                Button("Find Next") {
+                    coordinator.findAgain(forward: true)
+                }
+                .keyboardShortcut("g", modifiers: .command)
+
+                Button("Find Previous") {
+                    coordinator.findAgain(forward: false)
+                }
+                .keyboardShortcut("g", modifiers: [.command, .shift])
+            }
+
+            CommandMenu("Provider") {
+                ForEach(LLMProvider.allCases) { provider in
+                    Button {
+                        coordinator.switchProvider(to: provider)
+                    } label: {
+                        if coordinator.activeProvider == provider {
+                            Label(provider.displayName, systemImage: "checkmark")
+                        } else {
+                            Text(provider.displayName)
+                        }
+                    }
+                    .keyboardShortcut(KeyEquivalent(provider.switchShortcut), modifiers: .command)
+                }
             }
 
             CommandGroup(after: .toolbar) {
@@ -153,6 +182,12 @@ struct ThinspaceApp: App {
                     Label("Reload Page", systemImage: "arrow.clockwise")
                 }
                 .keyboardShortcut("r", modifiers: .command)
+
+                Button {
+                    coordinator.showDownloads()
+                } label: {
+                    Label("Downloads", systemImage: "arrow.down.circle")
+                }
 
                 Divider()
 

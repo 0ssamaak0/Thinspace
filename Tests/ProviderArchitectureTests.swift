@@ -70,6 +70,22 @@ private final class CodePageWebView: RecordingWebView {
     override var url: URL? { URL(string: "https://claude.ai/code") }
 }
 
+private final class PrivateExitWebView: RecordingWebView {
+    var exitedInPlace = false
+    private(set) var exitScript: String?
+
+    override func __callAsyncJavaScript(
+        _ functionBody: String,
+        arguments: [String: Any]?,
+        inFrame frame: WKFrameInfo?,
+        in contentWorld: WKContentWorld,
+        completionHandler: (@MainActor @Sendable (Any?, (any Error)?) -> Void)? = nil
+    ) {
+        exitScript = functionBody
+        completionHandler?(exitedInPlace, nil)
+    }
+}
+
 final class LLMProviderTests: XCTestCase {
     func testProviderIdentityIsStableAndComplete() {
         XCTAssertEqual(LLMProvider.allCases, [.claude, .gemini, .chatgpt])
@@ -374,78 +390,23 @@ final class ProviderUserScriptTests: XCTestCase {
         }
     }
 
-    func testEveryProviderPrivateChatActivationScriptHasValidJavaScriptSyntax() throws {
-        let context = try XCTUnwrap(JSContext())
-
-        for provider in LLMProvider.allCases {
-            let webView = RecordingWebView()
-            ProviderAdapters.adapter(for: provider).activatePrivateChat(in: webView)
-            let source = try XCTUnwrap(
-                webView.evaluatedScripts.last,
-                provider.displayName
-            )
-            XCTAssertTrue(
-                source.contains("function visible(element) {"),
-                provider.displayName
-            )
-
-            let encodedData = try JSONSerialization.data(
-                withJSONObject: source,
-                options: .fragmentsAllowed
-            )
-            let encodedSource = try XCTUnwrap(
-                String(data: encodedData, encoding: .utf8)
-            )
-            context.exception = nil
-            context.evaluateScript("new Function(\(encodedSource));")
-            XCTAssertNil(context.exception, provider.displayName)
-        }
-
-        // The whitespace regex is the classic escape casualty: one wrong
-        // backslash turns it into a literal-`s` match and every name
-        // comparison quietly breaks.
-        let chatGPT = RecordingWebView()
-        ChatGPTProviderAdapter().activatePrivateChat(in: chatGPT)
-        XCTAssertTrue(
-            chatGPT.evaluatedScripts.last?.contains(#"replace(/\s+/g, ' ')"#) == true
-        )
-    }
-
-    func testEveryProviderNormalChatActionClearsPagePrivateState() {
-        for provider in LLMProvider.allCases {
-            let webView = RecordingWebView()
-            ProviderAdapters.adapter(for: provider).openNewChat(in: webView)
-
-            XCTAssertTrue(
-                webView.evaluatedScripts.contains {
-                    $0.contains("__thinspaceSetPrivateChatState(false)")
-                },
-                provider.displayName
-            )
-        }
-    }
-
-    func testClaudePrivateChatExitLoadsNormalHomeWhileOthersUseNewChatAction() {
-        let claudeWebView = RecordingWebView()
-        ClaudeProviderAdapter().exitPrivateChat(in: claudeWebView)
-        XCTAssertEqual(
-            claudeWebView.loadedRequests.last?.url,
-            ClaudeProviderAdapter().homeURL
-        )
-
-        for adapter in [
-            ProviderAdapters.adapter(for: .gemini),
-            ProviderAdapters.adapter(for: .chatgpt)
-        ] {
-            let webView = RecordingWebView()
+    func testClaudePrivateChatExitLoadsNormalHomeOnlyWhenInPlaceExitFails() {
+        let adapter = ClaudeProviderAdapter()
+        for exitedInPlace in [true, false] {
+            let webView = PrivateExitWebView()
+            webView.exitedInPlace = exitedInPlace
             adapter.exitPrivateChat(in: webView)
-            XCTAssertTrue(webView.loadedRequests.isEmpty, adapter.provider.displayName)
-            XCTAssertTrue(
-                webView.evaluatedScripts.contains {
-                    $0.contains("__thinspaceSetPrivateChatState(false)")
-                },
-                adapter.provider.displayName
-            )
+            XCTAssertTrue(webView.exitScript?.contains("__thinspaceExitPrivateChat") == true)
+            XCTAssertEqual(webView.loadedRequests.last?.url, exitedInPlace ? nil : adapter.homeURL)
+        }
+    }
+
+    func testOtherProvidersRefreshPrivateStateAfterNewChatShortcut() {
+        for provider in [LLMProvider.gemini, .chatgpt] {
+            let webView = RecordingWebView()
+            ProviderAdapters.adapter(for: provider).exitPrivateChat(in: webView)
+            XCTAssertTrue(webView.loadedRequests.isEmpty, provider.displayName)
+            XCTAssertTrue(webView.evaluatedScripts.last?.contains("__thinspaceRefreshPrivateChatState") == true)
         }
     }
 
@@ -481,201 +442,307 @@ final class ProviderUserScriptTests: XCTestCase {
         XCTAssertEqual(result?.toBool(), false)
     }
 
-    /// Every detection pass runs the provider's whole-page queries, so a click
-    /// schedules one only when it can change private mode. Links and new chats
-    /// that navigate are covered by the history hooks instead.
-    func testPrivateChatObserverSchedulesDetectionOnlyForRelevantClicks() throws {
+    func testPrivateActivationRequiresEvidenceAndReportsFailure() throws {
         for provider in LLMProvider.allCases {
-            let name = provider.displayName
-
-            XCTAssertEqual(
-                try timersScheduledByClick(on: provider, attributes: ["aria-label": "Copy"]),
-                0, name
-            )
-            XCTAssertEqual(
-                try timersScheduledByClick(
-                    on: provider,
-                    attributes: ["href": "/chat/thread-id"],
-                    text: "Quarterly planning"
-                ),
-                0, name
-            )
-            XCTAssertEqual(
-                try timersScheduledByClick(on: provider, attributes: ["aria-label": "New chat"]),
-                0, name
-            )
-
-            XCTAssertGreaterThan(
-                try timersScheduledByClick(on: provider, attributes: ["aria-label": "Incognito chat"]),
-                0, name
-            )
-            XCTAssertGreaterThan(
-                try timersScheduledByClick(on: provider, attributes: [:], text: "Temporary chat"),
-                0, name
-            )
-            XCTAssertGreaterThan(
-                try timersScheduledByClick(
-                    on: provider,
-                    attributes: ["data-testid": "incognito-chat-button"]
-                ),
-                0, name
-            )
-            XCTAssertGreaterThan(
-                try timersScheduledByClick(
-                    on: provider,
-                    attributes: ["data-test-id": "temp-chat-button"]
-                ),
-                0, name
-            )
-            XCTAssertGreaterThan(
-                try timersScheduledByClick(
-                    on: provider,
-                    attributes: ["aria-label": "New chat"],
-                    whilePrivate: true
-                ),
-                0, name
-            )
+            let context = try observerContext(for: provider)
+            XCTAssertTrue(context.evaluateScript("window.__thinspaceActivatePrivateChat()").toBool())
+            context.evaluateScript("advance(1000)")
+            XCTAssertEqual(context.evaluateScript("control.clicks").toInt32(), 1)
+            XCTAssertFalse(context.evaluateScript("posts.some(message => message.inPrivateChat === true)").toBool())
+            context.evaluateScript("advance(4000)")
+            XCTAssertTrue(context.evaluateScript("posts.some(message => message.activationFailed)").toBool())
+            XCTAssertNil(context.exception, provider.displayName)
         }
     }
 
-    /// Just enough DOM for the private-chat observer to install and start in a
-    /// bare JSContext. Timers are recorded, and run only when flushed.
-    private static let privateObserverHarness = """
-    var pending = [];
-    function setTimeout(callback, delay) { pending.push(callback); return pending.length; }
-    function flush() {
-        for (var rounds = 0; pending.length && rounds < 10; rounds++) {
-            var due = pending;
-            pending = [];
-            due.forEach(function(callback) { callback(); });
+    func testPrivateObserverPublishesConfirmedStateAndClearsItOnExit() throws {
+        for provider in LLMProvider.allCases {
+            let context = try observerContext(for: provider)
+            context.evaluateScript("""
+            window.__thinspaceActivatePrivateChat();
+            control.attrs['aria-pressed'] = 'true';
+            advance(150);
+            """)
+            XCTAssertTrue(context.evaluateScript("posts.at(-1).inPrivateChat").toBool(), provider.displayName)
+            context.evaluateScript("""
+            control = null;
+            history.pushState(null, '', '/settings');
+            advance(1300);
+            """)
+            XCTAssertTrue(context.evaluateScript("posts.at(-1).inPrivateChat === false").toBool(), provider.displayName)
+            XCTAssertFalse(context.evaluateScript("posts.some(message => message.activationFailed)").toBool())
+            XCTAssertNil(context.exception)
         }
     }
-    function getComputedStyle() { return { visibility: 'visible', display: 'block' }; }
-    function Element() {}
-    var clickListener = null;
-    var window = {
-        location: { href: 'https://example.com/', pathname: '/' },
-        addEventListener: function() {}
-    };
-    var document = {
-        readyState: 'complete',
-        body: {},
-        addEventListener: function(type, listener) {
-            if (type === 'click') clickListener = listener;
-        },
-        querySelector: function() { return null; },
-        querySelectorAll: function() { return []; }
-    };
-    var history = { pushState: function() {}, replaceState: function() {} };
-    function click(attributes, text) {
-        var control = Object.create(Element.prototype);
-        control.getAttribute = function(name) {
-            return Object.prototype.hasOwnProperty.call(attributes, name)
-                ? attributes[name] : null;
+
+    func testPrivateObserverDoesNotOptimisticallyFlipOnProviderClick() throws {
+        for provider in LLMProvider.allCases {
+            let context = try observerContext(for: provider)
+            context.evaluateScript("advance(1300); control.click(); advance(1300)")
+            XCTAssertFalse(context.evaluateScript("posts.some(message => message.inPrivateChat === true)").toBool())
+            context.evaluateScript("control.attrs['aria-pressed'] = 'true'; control.click(); advance(1300)")
+            XCTAssertTrue(context.evaluateScript("posts.at(-1).inPrivateChat").toBool())
+            XCTAssertNil(context.exception, provider.displayName)
+        }
+    }
+
+    func testChatGPTDropsPrivateStateAfterQueryOnlyHistoryTransition() throws {
+        let context = try observerContext(for: .chatgpt)
+        context.evaluateScript("""
+        control.attrs = { 'aria-label': 'Temporary' };
+        history.pushState(null, '', '/?temporary-chat=true');
+        advance(1300);
+        """)
+        XCTAssertTrue(context.evaluateScript("posts.at(-1).inPrivateChat").toBool())
+        context.evaluateScript("history.back(); advance(1300)")
+        XCTAssertTrue(context.evaluateScript("posts.at(-1).inPrivateChat === false").toBool())
+        XCTAssertNil(context.exception)
+    }
+
+    func testPrivateStateClearsWhenSamePageExitHasAlreadyRemovedEvidence() throws {
+        for refresh in ["window.__thinspaceRefreshPrivateChatState()", "control.click()"] {
+            let context = try observerContext(for: .chatgpt)
+            context.evaluateScript("""
+            control.attrs['aria-pressed'] = 'true';
+            control.click();
+            advance(1300);
+            """)
+            XCTAssertTrue(context.evaluateScript("posts.at(-1).inPrivateChat").toBool())
+            context.evaluateScript("""
+            delete control.attrs['aria-pressed'];
+            \(refresh);
+            advance(1300);
+            """)
+            XCTAssertTrue(context.evaluateScript("posts.at(-1).inPrivateChat === false").toBool())
+            XCTAssertNil(context.exception)
+        }
+    }
+
+    func testClaudeActivatesIncognitoModeToggleAndConfirmsItsExitLabel() throws {
+        let context = try observerContext(for: .claude)
+        context.evaluateScript("""
+        control.attrs = { 'aria-label': 'Turn on Incognito mode' };
+        control.click = function() {
+            this.clicks++;
+            this.attrs['aria-label'] = 'Exit incognito mode';
         };
-        control.closest = function() { return control; };
-        control.childNodes = text ? [{ textContent: text }] : [];
-        control.textContent = text;
-        pending = [];
-        clickListener({ target: control });
-        return pending.length;
+        window.__thinspaceActivatePrivateChat();
+        advance(150);
+        """)
+        XCTAssertEqual(context.evaluateScript("control.clicks").toInt32(), 1)
+        XCTAssertTrue(context.evaluateScript("posts.at(-1).inPrivateChat").toBool())
+        XCTAssertTrue(context.evaluateScript("window.__thinspacePrivateState() === true").toBool())
+        XCTAssertNil(context.exception)
     }
-    """
 
-    /// Counts the timers one click schedules in a freshly installed observer.
-    /// `whilePrivate` first confirms private mode the way native actions do.
-    private func timersScheduledByClick(
-        on provider: LLMProvider,
-        attributes: [String: String],
-        text: String = "",
-        whilePrivate: Bool = false
-    ) throws -> Int {
-        let observer = try XCTUnwrap(
-            UserScripts.createAllScripts(for: ProviderAdapters.adapter(for: provider)).first {
-                $0.source.contains("__thinspacePrivateChatObserverInstalled")
-            }?.source
-        )
-        let attributesJSON = try XCTUnwrap(
-            String(data: JSONSerialization.data(withJSONObject: attributes), encoding: .utf8)
-        )
-        let textJSON = try XCTUnwrap(
-            String(
-                data: JSONSerialization.data(withJSONObject: text, options: .fragmentsAllowed),
-                encoding: .utf8
-            )
-        )
+    func testClaudeActivatesFromUseIncognitoLinkAndFindsVisibleExitButtons() throws {
+        let context = try claudeIncognitoContext()
+        XCTAssertTrue(context.evaluateScript("window.__thinspacePrivateState() === false").toBool())
+        XCTAssertFalse(context.evaluateScript("posts.some(message => message.inPrivateChat === true)").toBool())
+        context.evaluateScript("window.__thinspaceActivatePrivateChat(); advance(250)")
+        XCTAssertEqual(context.evaluateScript("link.clicks").toInt32(), 1)
+        XCTAssertTrue(context.evaluateScript("window.__thinspacePrivateState() === true").toBool())
+        XCTAssertTrue(context.evaluateScript("posts.at(-1).inPrivateChat === true").toBool())
+        XCTAssertNil(context.exception)
+    }
 
-        let context = try XCTUnwrap(JSContext())
-        context.evaluateScript(Self.privateObserverHarness)
-        context.evaluateScript(observer)
-        if whilePrivate {
-            context.evaluateScript("window.__thinspaceSetPrivateChatState(true); flush();")
+    func testClaudeExitVerifiesThatTheNormalChatControlReturns() throws {
+        for exitWorks in [true, false] {
+            let context = try claudeIncognitoContext()
+            context.setObject(exitWorks, forKeyedSubscript: "exitWorks" as NSString)
+            context.evaluateScript("""
+            window.__thinspaceActivatePrivateChat();
+            advance(250);
+            let exitResult;
+            window.__thinspaceExitPrivateChat().then(result => { exitResult = result; });
+            advance(1700);
+            """)
+            XCTAssertEqual(context.evaluateScript("exitClicks").toInt32(), 1)
+            XCTAssertTrue(context.evaluateScript("exitResult === exitWorks").toBool())
+            XCTAssertEqual(context.evaluateScript("window.__thinspacePrivateState()").toBool(), !exitWorks)
+            XCTAssertNil(context.exception)
         }
-        let count = context.evaluateScript("click(\(attributesJSON), \(textJSON))")
+    }
+
+    private func claudeIncognitoContext() throws -> JSContext {
+        let context = try observerContext(for: .claude)
+        context.evaluateScript("""
+        let privateMode = false;
+        let exitClicks = 0;
+        const link = new Element('A', { role: 'button', 'aria-label': 'Use incognito' });
+        link.clicks = 0;
+        link.closest = selector => {
+            if (selector.startsWith('[hidden]')) return privateMode ? link : null;
+            return selector.includes('[role="button"]') ? link : null;
+        };
+        link.click = () => { link.clicks++; privateMode = true; };
+        const exitButtons = [new Element('BUTTON', { 'aria-label': 'Exit incognito' }),
+            new Element('BUTTON', { 'aria-label': 'Exit incognito' })];
+        for (const button of exitButtons) {
+            button.click = () => { exitClicks++; if (exitWorks) privateMode = false; };
+        }
+        document.querySelectorAll = selector => {
+            if (selector.includes('[aria-label="Use incognito" i]')) return [link];
+            if (selector.includes('[aria-label*="incognito" i]')) {
+                return privateMode ? [link, ...exitButtons] : [link];
+            }
+            return [];
+        };
+        """)
+        XCTAssertNil(context.exception)
+        return context
+    }
+
+    func testClaudeFindsIconOnlyHeaderControlButRequiresProviderState() throws {
+        let context = try observerContext(for: .claude)
+        context.evaluateScript("""
+        const header = new Element('HEADER');
+        const ghost = new Element('svg');
+        const closest = control.closest.bind(control);
+        control.attrs = {};
+        const tooltip = new Element('DIV', { role: 'tooltip' });
+        tooltip.textContent = 'Toggle incognito mode';
+        document.getElementById = id => id === 'incognito-tooltip' ? tooltip : null;
+        const button = control;
+        control = null;
+        button.closest = selector => selector.startsWith('header,') ? header : closest(selector);
+        button.querySelector = selector => selector.includes('data-icon="ghost"') ? ghost : null;
+        document.querySelectorAll = selector => selector.includes(':has(') ? [button] : [];
+        window.__thinspaceActivatePrivateChat();
+        advance(250);
+        """)
+        XCTAssertEqual(context.evaluateScript("button.clicks").toInt32(), 1)
+        XCTAssertTrue(context.evaluateScript("window.__thinspacePrivateState() === null").toBool())
+        XCTAssertFalse(context.evaluateScript("posts.some(message => message.inPrivateChat === true)").toBool())
+        context.evaluateScript("""
+        button.attrs['aria-describedby'] = 'incognito-tooltip';
+        button.attrs['aria-pressed'] = 'true';
+        advance(150);
+        """)
+        XCTAssertTrue(context.evaluateScript("window.__thinspacePrivateState() === true").toBool())
+        XCTAssertNil(context.exception)
+    }
+
+    func testClaudeIgnoresIncognitoInstructionAndConfirmsActiveBanner() throws {
+        let context = try observerContext(for: .claude)
+        context.evaluateScript("""
+        control = null;
+        const heading = new Element('H1');
+        const findControls = document.querySelectorAll;
+        document.querySelectorAll = selector => selector.startsWith('main h1') ? [heading] : findControls(selector);
+        heading.textContent = 'How to use incognito mode';
+        """)
+        XCTAssertTrue(context.evaluateScript("window.__thinspacePrivateState() === null").toBool())
+        context.evaluateScript("heading.textContent = 'You are in incognito mode'")
+        XCTAssertTrue(context.evaluateScript("window.__thinspacePrivateState() === true").toBool())
+        context.evaluateScript("""
+        const article = new Element('ARTICLE');
+        heading.closest = selector => selector.includes('article') ? article : null;
+        """)
+        XCTAssertTrue(context.evaluateScript("window.__thinspacePrivateState() === null").toBool())
+        context.evaluateScript("history.pushState(null, '', '/chat/example')")
+        context.evaluateScript("heading.closest = () => null")
+        XCTAssertTrue(context.evaluateScript("window.__thinspacePrivateState() === null").toBool())
+        XCTAssertNil(context.exception)
+    }
+
+    func testPrivateActivationCancellationPreventsALateClick() throws {
+        let context = try observerContext(for: .chatgpt)
+        context.evaluateScript("""
+        const oldControl = control;
+        control = null;
+        window.__thinspaceActivatePrivateChat();
+        window.__thinspaceCancelPrivateChatActivation();
+        control = oldControl;
+        advance(5000);
+        """)
+        XCTAssertEqual(context.evaluateScript("control.clicks").toInt32(), 0)
+        XCTAssertFalse(context.evaluateScript("posts.some(message => message.activationFailed)").toBool())
+        XCTAssertNil(context.exception)
+    }
+
+    func testGeminiClosesSidebarItOpenedAfterConfirmation() throws {
+        let context = try observerContext(for: .gemini)
+        let adapter = GeminiProviderAdapter()
+        context.setObject(adapter.privateChatMenuToggleSelectors[0], forKeyedSubscript: "openMenuSelector" as NSString)
+        context.setObject(adapter.privateChatMenuCloseSelectors[0], forKeyedSubscript: "closeMenuSelector" as NSString)
+        context.evaluateScript("""
+        let sidebarOpen = false;
+        const toggle = new Element('BUTTON');
+        toggle.click = () => { sidebarOpen = !sidebarOpen; };
+        const findControls = document.querySelectorAll;
+        document.querySelectorAll = selector => {
+            if (selector === openMenuSelector && !sidebarOpen) return [toggle];
+            if (selector === closeMenuSelector && sidebarOpen) return [toggle];
+            return sidebarOpen ? findControls(selector) : [];
+        };
+        window.__thinspaceActivatePrivateChat();
+        advance(150);
+        control.attrs['aria-pressed'] = 'true';
+        advance(150);
+        """)
+        XCTAssertFalse(context.evaluateScript("sidebarOpen").toBool())
+        XCTAssertTrue(context.evaluateScript("posts.at(-1).inPrivateChat").toBool())
+        XCTAssertNil(context.exception)
+    }
+
+    private func observerContext(for provider: LLMProvider) throws -> JSContext {
+        let adapter = ProviderAdapters.adapter(for: provider)
+        let context = try webScriptContext(at: adapter.homeURL)
+        let selector = try XCTUnwrap(adapter.privateChatControlSelectors.first)
+        let controlName = provider == .claude ? "Incognito chat" : "Temporary chat"
+        context.setObject(selector, forKeyedSubscript: "controlSelector" as NSString)
+        context.setObject(controlName, forKeyedSubscript: "controlName" as NSString)
+        context.evaluateScript("""
+        var control = new Element('BUTTON', { 'aria-label': controlName, 'aria-pressed': 'false' });
+        control.clicks = 0;
+        control.click = function() {
+            this.clicks++;
+            document.emit('click', { target: this, isTrusted: true });
+        };
+        document.querySelectorAll = selector => selector === controlSelector && control ? [control] : [];
+        """)
+        context.evaluateScript(try userScript(for: adapter, containing: "__thinspacePrivateChatObserverInstalled"))
         XCTAssertNil(context.exception, provider.displayName)
-        return Int(count?.toInt32() ?? -1)
+        return context
     }
 }
 
-/// Pins the JavaScript each provider action emits, byte for byte. The shared
-/// `retryingActionScript` generator replaced hand-copied literals; these
-/// goldens are what let that refactor prove it changed nothing.
 final class ProviderActionScriptTests: XCTestCase {
-    func testClaudeFocusComposerEmitsGoldenScript() {
-        let webView = RecordingWebView()
-        ClaudeProviderAdapter().focusComposer(in: webView)
-
-        XCTAssertEqual(webView.evaluatedScripts.last, #"""
-        (function() {
-            const selectors = [
-                "div.ProseMirror[contenteditable=\"true\"]",
-                "div[contenteditable=\"true\"][data-placeholder]",
-                "textarea[placeholder*=\"Message\" i]",
-                "textarea[placeholder*=\"Reply\" i]",
-                "[contenteditable=\"true\"]",
-                "textarea"
-            ];
-            let tries = 0;
-            function attempt() {
-                for (const selector of selectors) {
-                    const input = document.querySelector(selector);
-                    if (input) { input.focus(); return; }
-                }
-                if (++tries < 40) setTimeout(attempt, 75);
+    func testNewChatDispatchesOneBubblingKeyboardEvent() throws {
+        for provider in LLMProvider.allCases {
+            let webView = RecordingWebView()
+            ProviderAdapters.adapter(for: provider).openNewChat(in: webView)
+            let context = try XCTUnwrap(JSContext())
+            context.evaluateScript("""
+            var delivered = [];
+            function KeyboardEvent(type, options) { Object.assign(this, { type }, options); }
+            function target(name, parent) {
+                return { dispatchEvent: function(event) {
+                    delivered.push([name, event.type, event.code, event.metaKey, event.shiftKey]);
+                    if (parent && event.bubbles) parent.dispatchEvent(event);
+                    return true;
+                } };
             }
-            attempt();
-            return true;
-        })();
-        """#)
+            var window = target('window', null);
+            var document = target('document', window);
+            document.body = target('body', document);
+            document.activeElement = target('composer', document.body);
+            """)
+            context.evaluateScript(try XCTUnwrap(webView.evaluatedScripts.last))
+            XCTAssertEqual(context.evaluateScript("delivered.map(row => row.join(':')).join(',')").toString(),
+                "composer:keydown:KeyO:true:true,body:keydown:KeyO:true:true,document:keydown:KeyO:true:true,window:keydown:KeyO:true:true",
+                provider.displayName)
+            XCTAssertNil(context.exception)
+        }
     }
 
-    func testChatGPTFocusComposerEmitsGoldenScript() {
-        let webView = RecordingWebView()
-        ChatGPTProviderAdapter().focusComposer(in: webView)
-
-        XCTAssertEqual(webView.evaluatedScripts.last, #"""
-        (function() {
-            const selectors = [
-                "#prompt-textarea",
-                "[data-testid=\"composer-text-input\"]",
-                "div.ProseMirror[contenteditable=\"true\"]",
-                "div[contenteditable=\"true\"][data-placeholder]",
-                "textarea[placeholder*=\"Message\" i]",
-                "[contenteditable=\"true\"]",
-                "textarea"
-            ];
-            let tries = 0;
-            function attempt() {
-                for (const selector of selectors) {
-                    const input = document.querySelector(selector);
-                    if (input) { input.focus(); return; }
-                }
-                if (++tries < 40) setTimeout(attempt, 75);
-            }
-            attempt();
-            return true;
-        })();
-        """#)
+    func testEveryProviderCallsTheSameComposerBridge() {
+        for provider in LLMProvider.allCases {
+            let webView = RecordingWebView()
+            ProviderAdapters.adapter(for: provider).focusComposer(in: webView)
+            XCTAssertEqual(webView.evaluatedScripts, ["window.__thinspaceFocusComposer?.() ?? false"])
+        }
     }
 
     func testGeminiToggleSidebarEmitsGoldenScript() {
@@ -705,19 +772,6 @@ final class ProviderActionScriptTests: XCTestCase {
         """#)
     }
 
-    /// Gemini's composer focus deliberately keeps its scoped `||` chain; this
-    /// pins it so a future "cleanup" cannot silently flatten the scoping.
-    func testGeminiFocusComposerKeepsItsScopedChain() {
-        let webView = RecordingWebView()
-        GeminiProviderAdapter().focusComposer(in: webView)
-
-        let script = webView.evaluatedScripts.last ?? ""
-        XCTAssertTrue(script.contains(
-            "rich && rich.querySelector('[contenteditable=\"true\"]')"
-        ))
-        XCTAssertTrue(script.contains("div.ql-editor[contenteditable=\"true\"]"))
-    }
-
     /// Regression test for the JSONSerialization abort: encoding a bare String
     /// as a JSON top level raised an uncatchable NSInvalidArgumentException on
     /// every Code-page sidebar toggle. The one-shot script must keep returning
@@ -732,6 +786,284 @@ final class ProviderActionScriptTests: XCTestCase {
         XCTAssertTrue(script.contains("return false;"))
         XCTAssertFalse(script.contains("setTimeout"), "the click script must stay one-shot")
     }
+}
+
+final class ComposerBridgeTests: XCTestCase {
+    func testFocusWaitsForComposerMutationBeforeDocumentFinishesLoading() throws {
+        for provider in LLMProvider.allCases {
+            let context = try composerContext(for: provider)
+            context.evaluateScript("""
+            window.__thinspaceFocusComposer();
+            mountComposer(new Element('DIV', {}, true));
+            """)
+            XCTAssertEqual(context.evaluateScript("document.readyState").toString(), "loading")
+            XCTAssertTrue(context.evaluateScript("document.activeElement === composer").toBool(), provider.displayName)
+            XCTAssertEqual(context.evaluateScript("posts.filter(message => message.focused).length").toInt32(), 1)
+            context.evaluateScript("advance(5000)")
+            XCTAssertEqual(context.evaluateScript("composer.focusCalls").toInt32(), 1)
+            XCTAssertNil(context.exception, provider.displayName)
+        }
+    }
+
+    func testUserInteractionAndCancellationStopQueuedActions() throws {
+        for cancellation in [
+            "document.emit('keydown', { isTrusted: true })",
+            "document.emit('pointerdown', { isTrusted: true })",
+            "document.emit('compositionstart', { isTrusted: true })",
+            "window.__thinspaceCancelComposerActions()",
+            "advance(4100)",
+            "history.pushState(null, '', '/settings')"
+        ] {
+            let context = try composerContext(for: .chatgpt)
+            context.evaluateScript("""
+            window.__thinspaceFocusComposer();
+            window.__thinspaceInsertSelection({ source: 'Preview', text: 'Selected text' });
+            \(cancellation);
+            mountComposer(new HTMLTextAreaElement());
+            advance(5000);
+            """)
+            XCTAssertEqual(context.evaluateScript("composer.focusCalls").toInt32(), 0, cancellation)
+            XCTAssertEqual(context.evaluateScript("composer.value").toString(), "", cancellation)
+            XCTAssertNil(context.exception)
+        }
+    }
+
+    func testPlainDraftKeepsSelectionAndAttachmentOnlyDraftIsDetected() throws {
+        let context = try composerContext(for: .chatgpt)
+        context.evaluateScript("""
+        mountComposer(new HTMLTextAreaElement());
+        window.__thinspaceFocusComposer();
+        composer.value = 'Existing draft';
+        composer.setSelectionRange(2, 5, 'backward');
+        window.__thinspaceInsertSelection({ source: 'Preview', text: 'Selection' });
+        advance(5000);
+        """)
+        XCTAssertEqual(context.evaluateScript("composer.value").toString(), "Existing draft\n\n\n--- Preview ---\nSelection")
+        XCTAssertEqual(context.evaluateScript("JSON.stringify(composer.range)").toString(), #"[2,5,"backward"]"#)
+        context.evaluateScript("""
+        composer.value = '';
+        composer.form = new Element('FORM');
+        composer.form.querySelectorAll = selector =>
+            selector === 'input[type="file"]' ? [{ files: ['attachment'] }] : [];
+        """)
+        XCTAssertTrue(context.evaluateScript("window.__thinspaceHasUnsentDraft()").toBool())
+        XCTAssertNil(context.exception)
+    }
+
+    func testRichDraftAndUserTypingAreLeftAlone() throws {
+        let context = try composerContext(for: .claude)
+        context.evaluateScript("""
+        mountComposer(new Element('DIV', {}, true));
+        composer.textContent = 'Rich draft';
+        window.__thinspaceFocusComposer();
+        window.__thinspaceInsertSelection({ source: 'Preview', text: 'Selection' });
+        """)
+        XCTAssertEqual(context.evaluateScript("composer.textContent").toString(), "Rich draft")
+        XCTAssertEqual(context.evaluateScript("document.commands").toInt32(), 0)
+
+        context.evaluateScript("""
+        composer.textContent = '';
+        window.__thinspaceFocusComposer();
+        document.emit('keydown', { isTrusted: true });
+        window.__thinspaceInsertSelection({ source: 'Preview', text: 'Selection' });
+        advance(5000);
+        """)
+        XCTAssertEqual(context.evaluateScript("document.commands").toInt32(), 0)
+        XCTAssertEqual(context.evaluateScript("composer.textContent").toString(), "")
+        XCTAssertNil(context.exception)
+    }
+
+    func testConsumedRichPasteNeverFallsBackOrResetsCaretLater() throws {
+        let context = try composerContext(for: .claude)
+        context.evaluateScript("""
+        mountComposer(new Element('DIV', {}, true));
+        composer.dispatchEvent = event => {
+            setTimeout(() => { composer.textContent = event.clipboardData.text; }, 25);
+            return false;
+        };
+        window.__thinspaceFocusComposer();
+        window.__thinspaceInsertSelection({ source: 'Preview', text: 'Selection' });
+        const originalCaretMoves = selection.moves;
+        advance(5000);
+        """)
+        XCTAssertEqual(context.evaluateScript("composer.textContent").toString(), "\n\n\n--- Preview ---\nSelection")
+        XCTAssertEqual(context.evaluateScript("document.commands").toInt32(), 0)
+        XCTAssertTrue(context.evaluateScript("selection.moves === originalCaretMoves").toBool())
+        XCTAssertNil(context.exception)
+    }
+
+    func testLoginSurfacesAndOtherHostsCannotBeTargeted() throws {
+        let adapter = ProviderAdapters.adapter(for: .chatgpt)
+        for address in ["https://accounts.google.com/signin", "https://chatgpt.com/auth/login"] {
+            let url = try XCTUnwrap(URL(string: address))
+            let context = try webScriptContext(at: url)
+            context.evaluateScript(try userScript(for: adapter, containing: "__thinspaceFocusComposer"))
+            let result = context.evaluateScript("window.__thinspaceFocusComposer?.() ?? false")
+            XCTAssertFalse(result?.toBool() ?? true, address)
+            XCTAssertNil(context.exception)
+        }
+    }
+
+    func testLateSelectionDoesNotMoveToAnotherConversation() throws {
+        let context = try composerContext(for: .chatgpt)
+        context.evaluateScript("""
+        mountComposer(new HTMLTextAreaElement());
+        window.__thinspaceFocusComposer();
+        history.pushState(null, '', '/c/another-thread');
+        mountComposer(new HTMLTextAreaElement());
+        window.__thinspaceInsertSelection({ source: 'Preview', text: 'Selection' });
+        """)
+        XCTAssertEqual(context.evaluateScript("composer.value").toString(), "")
+        XCTAssertEqual(context.evaluateScript("composer.focusCalls").toInt32(), 0)
+        XCTAssertNil(context.exception)
+    }
+
+    private func composerContext(for provider: LLMProvider) throws -> JSContext {
+        let adapter = ProviderAdapters.adapter(for: provider)
+        let context = try webScriptContext(at: adapter.homeURL)
+        let selector = try XCTUnwrap(adapter.composerSelectors.first)
+        context.setObject(selector, forKeyedSubscript: "composerSelector" as NSString)
+        context.evaluateScript("""
+        var composer = null;
+        function mountComposer(element) {
+            composer = element;
+            for (const observer of observers) observer.callback();
+        }
+        document.readyState = 'loading';
+        document.querySelectorAll = selector => selector === composerSelector && composer ? [composer] : [];
+        """)
+        context.evaluateScript(try userScript(for: adapter, containing: "__thinspaceFocusComposer"))
+        XCTAssertNil(context.exception)
+        return context
+    }
+}
+
+private func userScript(for adapter: any ProviderAdapter, containing marker: String) throws -> String {
+    try XCTUnwrap(UserScripts.createAllScripts(for: adapter).first { $0.source.contains(marker) }?.source)
+}
+
+private func webScriptContext(at url: URL) throws -> JSContext {
+    let context = try XCTUnwrap(JSContext())
+    context.setObject(url.absoluteString, forKeyedSubscript: "fixtureURL" as NSString)
+    context.setObject(url.host, forKeyedSubscript: "fixtureHost" as NSString)
+    context.setObject(url.path, forKeyedSubscript: "fixturePath" as NSString)
+    context.evaluateScript("""
+    let clock = 0;
+    let nextTimer = 0;
+    const timers = new Map();
+    Date.now = () => clock;
+    function setTimeout(callback, delay) {
+        const id = ++nextTimer;
+        timers.set(id, { callback, at: clock + delay });
+        return id;
+    }
+    function clearTimeout(id) { timers.delete(id); }
+    function advance(delay) {
+        const end = clock + delay;
+        for (;;) {
+            const next = Array.from(timers.entries()).sort((a, b) => a[1].at - b[1].at)[0];
+            if (!next || next[1].at > end) break;
+            timers.delete(next[0]);
+            clock = next[1].at;
+            next[1].callback();
+        }
+        clock = end;
+    }
+
+    const posts = [];
+    const observers = new Set();
+    function MutationObserver(callback) {
+        this.callback = callback;
+        this.observe = () => observers.add(this);
+        this.disconnect = () => observers.delete(this);
+    }
+
+    const listeners = {};
+    function Element(tagName, attrs = {}, isContentEditable = false) {
+        this.tagName = tagName;
+        this.attrs = attrs;
+        this.focusCalls = 0;
+        this.isContentEditable = isContentEditable;
+        this.childNodes = [];
+        this.textContent = '';
+    }
+    Element.prototype.getAttribute = function(name) { return this.attrs[name] ?? null; };
+    Element.prototype.getClientRects = function() { return [1]; };
+    Element.prototype.querySelector = function() { return null; };
+    Element.prototype.querySelectorAll = function() { return []; };
+    Element.prototype.matches = function() { return false; };
+    Element.prototype.closest = function(selector) {
+        if (selector === 'form') return this.form || null;
+        return selector.startsWith('button') && this.tagName === 'BUTTON' ? this : null;
+    };
+    Element.prototype.focus = function() {
+        this.focusCalls++;
+        document.activeElement = this;
+        document.emit('focusin', { target: this, isTrusted: true });
+    };
+    Element.prototype.dispatchEvent = function() {};
+
+    class HTMLTextAreaElement extends Element {
+        constructor() { super('TEXTAREA'); this.setSelectionRange(0, 0, 'none'); }
+        set value(value) { this.rawValue = value; this.setSelectionRange(value.length, value.length, 'none'); }
+        get value() { return this.rawValue || ''; }
+        setSelectionRange(start, end, direction) {
+            this.selectionStart = start;
+            this.selectionEnd = end;
+            this.selectionDirection = direction;
+            this.range = [start, end, direction];
+        }
+    }
+    function InputEvent() {}
+    function DataTransfer() { this.setData = (_, value) => { this.text = value; }; }
+    function ClipboardEvent(_, options) { Object.assign(this, options); }
+    function URLSearchParams(search) {
+        const params = new Map(search.slice(1).split('&').map(entry => entry.split('=')));
+        this.get = key => params.get(key) ?? null;
+    }
+    function getComputedStyle() { return { visibility: 'visible', display: 'block' }; }
+
+    const selection = {
+        moves: 0,
+        removeAllRanges: function() {},
+        addRange: function() { this.moves++; }
+    };
+    const window = {
+        location: { href: fixtureURL, hostname: fixtureHost, protocol: 'https:',
+            pathname: fixturePath || '/', search: '' },
+        addEventListener: (type, listener) => { (listeners[type] ||= []).push(listener); },
+        getSelection: () => selection,
+        webkit: { messageHandlers: {
+            privateChatState: { postMessage: message => posts.push(message) },
+            composerFocus: { postMessage: message => posts.push(message) }
+        } }
+    };
+    const document = {
+        readyState: 'complete',
+        activeElement: new Element('BODY'),
+        addEventListener: (type, listener) => { (listeners[type] ||= []).push(listener); },
+        emit: (type, event) => { for (const listener of listeners[type] || []) listener(event); },
+        querySelectorAll: () => [],
+        createRange: () => ({ selectNodeContents: function() {}, collapse: function() {} }),
+        commands: 0,
+        execCommand: function() { this.commands++; return true; }
+    };
+    function navigate(path) {
+        window.location.pathname = path.split('?')[0];
+        window.location.search = path.includes('?') ? path.slice(path.indexOf('?')) : '';
+        window.location.href = 'https://' + window.location.hostname + path;
+    }
+    const history = {
+        pushState: function(_, __, path) { navigate(path); },
+        replaceState: function(_, __, path) { navigate(path); },
+        back: function() {
+            navigate('/');
+            for (const listener of listeners.popstate || []) listener();
+        }
+    };
+    """)
+    XCTAssertNil(context.exception)
+    return context
 }
 
 final class HostPolicyTests: XCTestCase {
@@ -783,6 +1115,8 @@ final class ProviderRoutingTests: XCTestCase {
         XCTAssertEqual(gemini.page(for: try url("https://gemini.google.com/")), .home)
         XCTAssertEqual(gemini.page(for: try url("https://gemini.google.com/app/")), .home)
         XCTAssertEqual(gemini.page(for: try url("https://gemini.google.com/app/thread-id")), .conversation)
+        XCTAssertEqual(gemini.page(for: try url("https://gemini.google.com/u/0/app")), .home)
+        XCTAssertEqual(gemini.page(for: try url("https://gemini.google.com/u/1/app/thread-id")), .conversation)
         XCTAssertEqual(gemini.page(for: try url("https://gemini.google.com/settings")), .other)
         XCTAssertEqual(gemini.page(for: try url("https://gemini.google.com.example.org/app/id")), .other)
     }

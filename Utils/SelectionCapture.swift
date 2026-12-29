@@ -106,30 +106,17 @@ final class SelectionCaptureService {
 
     // MARK: - Capture
 
-    /// Starts capturing the current selection. Call it before the Chat Bar is
-    /// presented, then collect the result with `SelectionCapture.deliver`.
-    ///
-    /// Only the reads that describe focus run here, on the caller's thread: the
-    /// system-wide focused element, and the fallback app's focused element and
-    /// window. Presenting the panel moves focus, and after that those same
-    /// reads report Thinspace's own composer, or nothing, instead of the source
-    /// app. They cost two round trips, each bounded by the messaging timeout.
-    /// Everything else — the parent walks, the descendant search, the document
-    /// label — reads the saved element references, which stay valid wherever
-    /// focus goes, and runs on a global queue while the panel appears.
-    ///
-    /// Returns `nil` when the feature is off, permission is missing, or
-    /// Thinspace itself is the active app. In that last case the fallback would
-    /// quote whatever was left selected in the app used before Thinspace: stale,
-    /// and not what the user is working with. The menu bar item does not
-    /// activate Thinspace, so a summon from there still captures.
+    /// Snapshot the source app before the panel becomes key. Give its focused
+    /// element and window one short, batched read. A slow app gets a second
+    /// chance on the worker without holding up presentation.
     func beginCapture() -> SelectionCapture? {
         guard isReady, !NSApp.isActive else { return nil }
-        let targets = AccessibilityReader.focusTargets(
-            excludingPID: ProcessInfo.processInfo.processIdentifier,
-            fallback: lastActiveApp
-        )
-        return SelectionCapture { AccessibilityReader.selection(resolving: targets) }
+        recordActivation(NSWorkspace.shared.frontmostApplication)
+        guard let source = lastActiveApp else { return nil }
+        let snapshot = AccessibilityReader.focusSnapshot(pid: source.pid, timeout: 0.015)
+        return SelectionCapture {
+            AccessibilityReader.selection(source: source, snapshot: snapshot)
+        }
     }
 }
 
@@ -161,33 +148,14 @@ final class SelectionCapture: @unchecked Sendable {
     }
 }
 
-/// The Accessibility reads themselves, kept off the main-actor service because
-/// every call here is blocking IPC into another process. Only `focusTargets`
-/// runs on the main thread; the walk runs on a global queue.
 private enum AccessibilityReader {
-    /// The element references a capture resolves against.
-    ///
-    /// `@unchecked Sendable` because Swift does not mark the CF type
-    /// AXUIElement Sendable. The hand-off is still safe: each reference is an
-    /// immutable handle to an element in another process, CF reference
-    /// counting is atomic, and once `focusTargets` returns, only the walk on
-    /// the global queue uses them.
-    struct FocusTargets: @unchecked Sendable {
-        /// The system-wide focused element, when it belongs to another process.
+    /// Immutable AX references handed off from the main thread to one worker.
+    struct FocusSnapshot: @unchecked Sendable {
         let focused: AXUIElement?
-        /// `lastActiveApp`, when it is another process.
-        let fallback: (pid: pid_t, name: String)?
-        let fallbackFocused: AXUIElement?
-        let fallbackWindow: AXUIElement?
+        let window: AXUIElement?
     }
 
-    /// The system default is six seconds, long enough for one unresponsive app
-    /// to hang the capture. A miss is preferable to a stall.
-    ///
-    /// Set on the system-wide element this applies to every Accessibility call
-    /// the process makes, which is also what bounds the parent walks and the
-    /// descendant search below.
-    static let messagingTimeout: Float = 0.25
+    static let messagingTimeout: Float = 0.10
     static let maximumCharacters = 20_000
     /// Bounds the walk up to the containing window for elements that do not
     /// answer `kAXWindowAttribute` directly.
@@ -213,75 +181,44 @@ private enum AccessibilityReader {
         kAXSliderRole, kAXProgressIndicatorRole
     ]
 
-    /// The reads that describe focus, and so cannot wait. The system-wide
-    /// focused element is the most accurate source, and at hotkey time the
-    /// source app is still frontmost. Once focus has moved into Thinspace the
-    /// last application that was active is the fallback; its focused element
-    /// and window are read now, in one round trip, because while the Chat Bar
-    /// is key that app may no longer report them.
-    static func focusTargets(
-        excludingPID ownPID: pid_t,
-        fallback: (pid: pid_t, name: String)?
-    ) -> FocusTargets {
-        // First, because it also sets the process-wide messaging timeout that
-        // bounds every later call, the walk on the global queue included.
-        var focused = systemWideFocusedElement()
-        if let element = focused, pid(of: element) == ownPID { focused = nil }
-
-        guard let fallback, fallback.pid != ownPID else {
-            return FocusTargets(
-                focused: focused,
-                fallback: nil,
-                fallbackFocused: nil,
-                fallbackWindow: nil
-            )
+    static func focusSnapshot(pid: pid_t, timeout: Float) -> FocusSnapshot {
+        let application = AXUIElementCreateApplication(pid)
+        guard AXUIElementSetMessagingTimeout(application, timeout) == .success else {
+            return FocusSnapshot(focused: nil, window: nil)
         }
-        let application = AXUIElementCreateApplication(fallback.pid)
-        _ = AXUIElementSetMessagingTimeout(application, messagingTimeout)
         let values = multipleValues(application, [
             kAXFocusedUIElementAttribute,
             kAXFocusedWindowAttribute
         ])
-        return FocusTargets(
-            focused: focused,
-            fallback: fallback,
-            fallbackFocused: uiElement(values[0]),
-            fallbackWindow: uiElement(values[1])
-        )
+        return FocusSnapshot(focused: uiElement(values[0]), window: uiElement(values[1]))
     }
 
-    /// Resolves a capture on the global queue. The messaging timeout bounds
-    /// each call, and an unresponsive source app costs about three timeouts in
-    /// total because every walk short-circuits on its first failed fetch. What
-    /// no per-call timeout bounds is a responsive-but-slow app answering
-    /// several hundred reads, which is why the walks below are deduplicated and
-    /// batched.
-    ///
-    /// Returns `nil` when nothing is selected or the source app does not expose
-    /// its selection.
-    static func selection(resolving targets: FocusTargets) -> CapturedSelection? {
+    static func selection(
+        source: (pid: pid_t, name: String),
+        snapshot: FocusSnapshot
+    ) -> CapturedSelection? {
+        // Setting the system-wide timeout bounds all subsequent tree reads.
+        // Focus may already have moved. Never quote a different app.
+        let systemFocus = systemWideFocusedElement()
+        let targets = snapshot.focused == nil && snapshot.window == nil
+            ? focusSnapshot(pid: source.pid, timeout: messagingTimeout) : snapshot
         if let focused = targets.focused,
-           let selection = selection(from: focused) {
+           let selection = selection(from: focused, appName: source.name) {
             return selection
         }
-
-        guard let fallback = targets.fallback else { return nil }
-
-        // Skipped when it is the element just walked: usually the same ~39
-        // blocking reads for the same nil answer.
-        if let focused = targets.fallbackFocused,
+        if let focused = systemFocus, pid(of: focused) == source.pid,
            !(targets.focused.map { CFEqual($0, focused) } ?? false),
-           let selection = selection(from: focused, appName: fallback.name) {
+           let selection = selection(from: focused, appName: source.name) {
             return selection
         }
 
-        // Safari and other WebKit hosts answer from neither focused element:
-        // the selection lives on the web area, which is not what holds focus.
-        guard let window = targets.fallbackWindow,
+        // A Safari page selection belongs to its web area, which need not
+        // be the focused element.
+        guard let window = targets.window,
               let text = searchForSelectedText(under: window) else { return nil }
         return CapturedSelection(
             text: truncated(text),
-            appName: fallback.name,
+            appName: source.name,
             documentLabel: documentLabel(ofWindow: window)
         )
     }
@@ -293,8 +230,8 @@ private enum AccessibilityReader {
         var queue: [(element: AXUIElement, depth: Int)] = [(window, 0)]
         var visited = 0
 
-        while !queue.isEmpty, visited < maximumSearchNodes {
-            let (element, depth) = queue.removeFirst()
+        while visited < queue.count, visited < maximumSearchNodes {
+            let (element, depth) = queue[visited]
             visited += 1
 
             // Read first, so chrome costs one call instead of three. An unknown
@@ -310,7 +247,7 @@ private enum AccessibilityReader {
             // search into thousands of cross-process reads.
             if role == webAreaRole { continue }
 
-            for child in children(element) {
+            for child in children(element).prefix(maximumSearchNodes - queue.count) {
                 queue.append((child, depth + 1))
             }
         }
@@ -319,19 +256,13 @@ private enum AccessibilityReader {
 
     private static func selection(
         from element: AXUIElement,
-        appName: String? = nil
+        appName: String
     ) -> CapturedSelection? {
         guard let text = selectedText(startingAt: element) else { return nil }
 
-        let resolvedName = appName
-            ?? pid(of: element).flatMap {
-                NSRunningApplication(processIdentifier: $0)?.localizedName
-            }
-            ?? "Unknown App"
-
         return CapturedSelection(
             text: truncated(text),
-            appName: resolvedName,
+            appName: appName,
             documentLabel: documentLabel(for: element)
         )
     }

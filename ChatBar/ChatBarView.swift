@@ -60,18 +60,20 @@ struct ChatBarView: View {
 
     var body: some View {
         ZStack(alignment: .topTrailing) {
-            BrowserWebView(webViewModel: webViewModel)
+            BrowserSurface(model: webViewModel, compact: true)
 
             // Expand button
             Button(action: onExpandToMain) {
                 Image(systemName: "arrow.up.left.and.arrow.down.right")
                     .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(.secondary)
-                    .frame(width: 38, height: 38)
-                    .background(.ultraThinMaterial, in: Circle())
+                    .frame(width: 34, height: 34)
+                    .glassEffect(.regular.interactive(), in: .circle)
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("Open in Main Window")
+            .help("Open in Main Window")
             .padding(16)
 
             // Leave provider-owned controls at either side interactive.
@@ -84,7 +86,7 @@ struct ChatBarView: View {
                     Spacer()
                         .frame(width: Constants.dragRegionTrailing)
                 }
-                .padding(.top, Constants.dragRegionTopPadding)
+                .padding(.top, webViewModel.privateChatStatus == .inactive ? Constants.dragRegionTopPadding : 32)
                 Spacer()
             }
         }

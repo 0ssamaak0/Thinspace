@@ -8,6 +8,8 @@
 
 /* Begin PBXBuildFile section */
 		A1C4B0002F21000100A1C4B0 /* ProviderArchitectureTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1C4B0022F21000100A1C4B0 /* ProviderArchitectureTests.swift */; };
+		A1C4B0102F21000100A1C4B0 /* NativePolishTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1C4B0122F21000100A1C4B0 /* NativePolishTests.swift */; };
+		A1C4B0202F21000100A1C4B0 /* DownloadTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1C4B0222F21000100A1C4B0 /* DownloadTests.swift */; };
 		74CBD8C02EED900000F226E3 /* KeyboardShortcuts in Frameworks */ = {isa = PBXBuildFile; productRef = 74CBD8BF2EED900000F226E3 /* KeyboardShortcuts */; };
 /* End PBXBuildFile section */
 
@@ -24,6 +26,8 @@
 /* Begin PBXFileReference section */
 		A1C4B0012F21000100A1C4B0 /* ThinspaceTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = ThinspaceTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		A1C4B0022F21000100A1C4B0 /* ProviderArchitectureTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProviderArchitectureTests.swift; sourceTree = "<group>"; };
+		A1C4B0122F21000100A1C4B0 /* NativePolishTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativePolishTests.swift; sourceTree = "<group>"; };
+		A1C4B0222F21000100A1C4B0 /* DownloadTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DownloadTests.swift; sourceTree = "<group>"; };
 		74CBD8AA2EED8FCB00F226E3 /* Thinspace.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "Thinspace.app"; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
@@ -177,6 +181,8 @@
 			isa = PBXGroup;
 			children = (
 				A1C4B0022F21000100A1C4B0 /* ProviderArchitectureTests.swift */,
+				A1C4B0122F21000100A1C4B0 /* NativePolishTests.swift */,
+				A1C4B0222F21000100A1C4B0 /* DownloadTests.swift */,
 			);
 			path = Tests;
 			sourceTree = "<group>";
@@ -294,6 +300,8 @@
 			buildActionMask = 2147483647;
 			files = (
 				A1C4B0002F21000100A1C4B0 /* ProviderArchitectureTests.swift in Sources */,
+				A1C4B0102F21000100A1C4B0 /* NativePolishTests.swift in Sources */,
+				A1C4B0202F21000100A1C4B0 /* DownloadTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -316,7 +324,7 @@
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
 				MACOSX_DEPLOYMENT_TARGET = 27.0;
-				MARKETING_VERSION = 1.2.3;
+				MARKETING_VERSION = 1.3;
 				PRODUCT_BUNDLE_IDENTIFIER = com.0ssamaak0.thinspace.tests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = macosx;
@@ -335,7 +343,7 @@
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
 				MACOSX_DEPLOYMENT_TARGET = 27.0;
-				MARKETING_VERSION = 1.2.3;
+				MARKETING_VERSION = 1.3;
 				PRODUCT_BUNDLE_IDENTIFIER = com.0ssamaak0.thinspace.tests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = macosx;
@@ -511,7 +519,7 @@
 					"@executable_path/../Frameworks",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 27.0;
-				MARKETING_VERSION = 1.2.3;
+				MARKETING_VERSION = 1.3;
 				PRODUCT_BUNDLE_IDENTIFIER = com.0ssamaak0.thinspace;
 				PRODUCT_NAME = "Thinspace";
 				REGISTER_APP_GROUPS = YES;
@@ -560,7 +568,7 @@
 					"@executable_path/../Frameworks",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 27.0;
-				MARKETING_VERSION = 1.2.3;
+				MARKETING_VERSION = 1.3;
 				PRODUCT_BUNDLE_IDENTIFIER = com.0ssamaak0.thinspace;
 				PRODUCT_NAME = "Thinspace";
 				REGISTER_APP_GROUPS = YES;

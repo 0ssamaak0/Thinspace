@@ -15,6 +15,7 @@ struct MenuBarView: View {
     var body: some View {
         Group {
             Button {
+                prepareWindowAction()
                 coordinator.openMainWindow()
             } label: {
                 Label("Open Thinspace", systemImage: "macwindow")
@@ -24,6 +25,39 @@ struct MenuBarView: View {
                 coordinator.toggleChatBar()
             } label: {
                 Label("Toggle Chat Bar", systemImage: "rectangle.bottomhalf.inset.filled")
+            }
+
+            Divider()
+
+            Button {
+                prepareWindowAction()
+                coordinator.openNewChat()
+            } label: {
+                Label("New Chat", systemImage: "square.and.pencil")
+            }
+            .disabled(!coordinator.capabilities.contains(.newChat))
+
+            Button {
+                prepareWindowAction()
+                coordinator.openPrivateChat()
+            } label: {
+                Label("Private Chat", systemImage: "eye.slash")
+            }
+            .disabled(!coordinator.capabilities.contains(.privateChat))
+
+            Menu("Provider") {
+                ForEach(LLMProvider.allCases) { provider in
+                    Button {
+                        prepareWindowAction()
+                        coordinator.switchProvider(to: provider)
+                    } label: {
+                        if coordinator.activeProvider == provider {
+                            Label(provider.displayName, systemImage: "checkmark")
+                        } else {
+                            Text(provider.displayName)
+                        }
+                    }
+                }
             }
 
             Divider()
@@ -42,10 +76,12 @@ struct MenuBarView: View {
             }
             .keyboardShortcut("q", modifiers: .command)
         }
-        .onAppear {
-            coordinator.openWindowAction = { id in
-                openWindow(id: id)
-            }
+        .onAppear(perform: prepareWindowAction)
+    }
+
+    private func prepareWindowAction() {
+        coordinator.openWindowAction = { id in
+            openWindow(id: id)
         }
     }
 }

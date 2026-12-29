@@ -29,70 +29,19 @@ struct ClaudeProviderAdapter: ProviderAdapter {
         return .other
     }
 
-    /// Claude's new-chat shortcut preserves Incognito mode. A fresh `/new`
-    /// navigation explicitly leaves that mode before creating the normal chat.
     func exitPrivateChat(in webView: WKWebView) {
-        webView.load(URLRequest(url: homeURL))
-    }
-
-    /// Activates Claude's Incognito Chat control after WebViewModel has opened `/new`.
-    func activatePrivateChat(in webView: WKWebView) {
-        let source = """
-        (function() {
-            const selectors = [
-                '[data-testid="incognito-chat-button"]',
-                '[data-testid*="incognito" i]',
-                'button[aria-label*="incognito" i]',
-                'button[title*="incognito" i]',
-                'button[aria-label*="private chat" i]',
-                'button[title*="private chat" i]'
-            ];
-            const MAX_TRIES = 50;
-            let tries = 0;
-
-            \(ProviderJS.visible)
-
-            function findButton() {
-                for (const selector of selectors) {
-                    try {
-                        const match = Array.from(document.querySelectorAll(selector)).find(visible);
-                        if (match) return match;
-                    } catch (_) {}
-                }
-                return Array.from(document.querySelectorAll('button')).find(function(button) {
-                    if (!visible(button)) return false;
-                    const label = [
-                        button.getAttribute('aria-label'),
-                        button.getAttribute('title'),
-                        button.innerText
-                    ].filter(Boolean).join(' ');
-                    return /incognito|private chat/i.test(label);
-                }) || null;
+        let currentURL = webView.url
+        webView.callAsyncJavaScript(
+            "return await window.__thinspaceExitPrivateChat?.() ?? false;",
+            arguments: [:],
+            in: nil,
+            in: .page,
+            completionHandler: { [weak webView] result in
+                guard (try? result.get()) as? Bool != true,
+                      let webView, webView.url == currentURL, !webView.isLoading else { return }
+                webView.load(URLRequest(url: homeURL))
             }
-
-            function attempt() {
-                const button = findButton();
-                if (button) {
-                    button.click();
-                    if (window.__thinspaceSetPrivateChatState) {
-                        window.__thinspaceSetPrivateChatState(true);
-                    }
-                    console.log('[Thinspace] Claude private chat activated');
-                    return;
-                }
-                tries += 1;
-                if (tries < MAX_TRIES) {
-                    setTimeout(attempt, 100);
-                } else {
-                    console.log('[Thinspace] Claude private chat control not found');
-                }
-            }
-
-            attempt();
-            return true;
-        })();
-        """
-        runJavaScript(source, named: "open private chat", in: webView)
+        )
     }
 
     func toggleSidebar(in webView: WKWebView) {
@@ -142,20 +91,21 @@ struct ClaudeProviderAdapter: ProviderAdapter {
         )
     }
 
-    func focusComposer(in webView: WKWebView) {
-        let source = retryingActionScript(
-            selectors: [
-                "div.ProseMirror[contenteditable=\"true\"]",
-                "div[contenteditable=\"true\"][data-placeholder]",
-                "textarea[placeholder*=\"Message\" i]",
-                "textarea[placeholder*=\"Reply\" i]",
-                "[contenteditable=\"true\"]",
-                "textarea"
-            ],
-            action: .focus
-        )
-        runJavaScript(source, named: "focus composer", in: webView)
-    }
+    let composerRoute = "path === '/' || path === '/new' || /^\\/(chat|code|projects)(\\/|$)/.test(path)"
+    let composerSelectors = [
+        #"div.ProseMirror[contenteditable="true"]"#,
+        #"[data-testid="chat-input"][contenteditable="true"]"#,
+        #"textarea[data-testid="chat-input"]"#,
+        #"main textarea[placeholder*="Message" i]"#,
+        #"main textarea[placeholder*="Reply" i]"#,
+        #"main textarea[placeholder*="Ask Claude" i]"#
+    ]
+    let composerContainerSelector = #"fieldset, form, [data-testid="chat-input-container"]"#
+    let composerAttachmentSelector = #"""
+    [data-testid*="attachment-thumbnail" i], [data-testid*="attachment-preview" i],
+    [data-testid*="attachment-chip" i], button[aria-label^="Remove file" i],
+    button[aria-label^="Remove attachment" i]
+    """#
 
     /// The path answers first, before any DOM query. Claude Code answers
     /// `true`: the Chat Bar expands for it as for a conversation, and a `true`
@@ -174,28 +124,47 @@ struct ClaudeProviderAdapter: ProviderAdapter {
     }
     """
 
-    let privateChatObserverSource = """
-    function detectProviderPrivateChatState() {
-        const urlState = privateChatStateFromURL();
-        if (urlState !== null) return urlState;
+    private static let chatHeader = #"header, [role="banner"], [data-testid="chat-header"]"#
+    private static let ghostIcon = #"""
+    svg[data-icon="ghost" i], svg[data-lucide="ghost" i], svg.lucide-ghost,
+    svg[data-testid="ghost-icon" i], svg[aria-label="Incognito" i]
+    """#
 
-        const controlState = privateChatStateFromElements([
-            '[data-testid="incognito-chat-button"]',
-            '[data-testid*="incognito" i]',
-            'button[aria-label*="incognito" i]',
-            'button[title*="incognito" i]',
-            'button[aria-label*="private chat" i]',
-            'button[title*="private chat" i]'
-        ]);
-        if (controlState !== null) return controlState;
-
-        return hasPrivateChatIndicator([
-            'main [role="status"]',
-            'main [aria-label*="incognito" i]',
-            'main [data-testid*="incognito" i]'
-        ], /incognito|private chat/i) ? true : null;
+    var privateChatControlSelectors: [String] {
+        [
+            #"[data-testid="incognito-chat-button"]"#,
+            #"[data-testid*="incognito" i][data-testid*="toggle" i], [data-testid="incognito-mode-button"]"#,
+            #":is(button,[role="button"],[role="switch"]):is([aria-label*="incognito" i],[title*="incognito" i],[aria-label*="private chat" i],[title*="private chat" i])"#,
+            ":is(\(Self.chatHeader)) :is(button,[role=\"button\"],[role=\"switch\"]):is([aria-labelledby],[aria-describedby],:has(\(Self.ghostIcon)))"
+        ]
     }
-    """
+
+    let privateChatMenuItemSelector = #"""
+    [role="dialog"] button, [role="alertdialog"] button
+    """#
+
+    var privateChatObserverSource: String {
+        #"""
+        function isProviderPrivateChatControl(control) {
+            return !!control.closest(\#(ProviderJS.quote(Self.chatHeader))) &&
+                !!control.querySelector(\#(ProviderJS.quote(Self.ghostIcon)));
+        }
+
+        function detectProviderPrivateChatState() {
+            const path = window.location.pathname.replace(/\/$/, '') || '/';
+            const onHome = path === '/' || path === '/new';
+            return privateChatStateFromControls() ?? privateChatIndicator(
+                '[data-testid="incognito-chat-banner"], [data-testid="incognito-chat-indicator"], [data-testid="incognito-mode-banner"]',
+                /^(?:incognito (?:chat|mode)|private chat)(?: is (?:on|active|enabled))?[.!]?$/i
+            ) ?? (onHome ? privateChatIndicator(
+                'main h1, main [role="status"], main [role="status"] h2',
+                /^(?:you(?: are|[’']re) in (?:an )?incognito (?:chat|mode)|incognito mode is (?:on|active|enabled))[.!]?$/i
+            ) : null) ?? (
+                controls(['a[role="button"][aria-label="Use incognito" i]']).size ? false : null
+            );
+        }
+        """#
+    }
 
     /// One-shot click: the Bool result feeds toggleSidebar's ⌘B fallback,
     /// so this must not retry and must not always return true.
