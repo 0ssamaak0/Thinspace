@@ -23,6 +23,7 @@ app can still run the usual CLI availability checks.
 | --- | --- |
 | AgentCatalogTests | Setup, model discovery formats, effort variants and preserving custom instructions |
 | AgentProtocolTests | Requests, resuming, replay filtering, errors, images, PDFs and permission replies |
+| AgentAttachmentTests | Document size, Unicode boundaries, manifest privacy, expiry and temporary chat scope |
 | SplitComposerTests | Launch choice, per-provider preferences, AppKit drop destinations, cancellation, history, exports and Temporary Chat |
 | NativePolishTests | Website draft detection and retention, focus, private indicators and toolbar behavior |
 | ProviderArchitectureTests and DownloadTests | Website integrations, shortcuts, navigation policy and download handling |
@@ -64,9 +65,10 @@ For an optional live check, run `./build/check-native --live claude` or
 substitute `codex` or `agy`. Each run targets one CLI using its default
 image-capable model or the first available alternative. It sends up to two
 synthetic prompts, which consume provider quota and may appear in CLI
-history. The first turn must read a generated image and a note, then return
-the colors and random code in a CSV artifact. The second must recall the
-code using the CLI session. The check changes effort when possible, prints
+history. The first turn must read a generated image, a note and page 35 of
+a synthetic PDF, then return the colors and two random codes in a CSV
+artifact. The second must recall the note’s code and use the reader again
+to find a different code on page 1. The check changes effort when possible, prints
 only the outcome and cleans up its temporary files. It leaves Thinspace’s
 chat history untouched.
 
@@ -77,10 +79,16 @@ synthetic data. A website sign-in does not necessarily sign in its CLI.
 
 1. Prepare a two-color PNG and a short UTF-8 note with a unique lookup code.
    Drop both directly onto the floating field. Remove them and repeat over
-   the surrounding area. Test image paste and **+**. Try a multi-page PDF.
+   the surrounding area. Test image paste and **+**. Try a PDF longer than
+   12 pages and a selection copied from Preview. Check that the original
+   PDF takes precedence when a drag supplies both a path and preview bytes.
 2. Ask for the left and right colors and the lookup code in a downloadable
    CSV. Check the saved file contents and compare the bytes after Save a Copy.
    Ask for the same code in a second turn after changing thinking effort.
+   Request the last page, then the first, and a figure from a specific page.
+   Replace the PDF at its original path and check that a new read requires
+   reattaching it. A stopped turn should never grant access to new files
+   on a follow-up.
 3. Ask the agent to search for the official Swift homepage and return a link.
    Check the search status and the link target. For an image-capable agent,
    request a simple original shape. Verify the preview and Quick Look.

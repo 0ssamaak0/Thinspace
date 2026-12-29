@@ -21,6 +21,13 @@ extension KeyboardShortcuts.Name {
 // MARK: - Main App
 
 @main
+enum ThinspaceEntry {
+    @MainActor static func main() {
+        if AgentAttachmentTool.runIfRequested() { return }
+        ThinspaceApp.main()
+    }
+}
+
 struct ThinspaceApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
 

@@ -1,4 +1,5 @@
 import AppKit
+import ImageIO
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -91,13 +92,7 @@ final class SplitDropTarget {
                  editor: SplitDraftEditor.Editor? = nil) -> Bool {
         defer { end(composer) }
         guard !operation(sender, composer: composer, enabled: enabled).isEmpty, let composer else { return false }
-        let board = sender.draggingPasteboard
-        let parts = SplitDropPart.read(board)
-        let accepted = SplitDropPart.apply(parts, to: composer, editor: editor)
-        if parts.count < (board.pasteboardItems?.count ?? 1), composer.error == nil {
-            composer.error = "Some items couldn’t be read. Use + to select local files."
-        }
-        return accepted
+        return SplitDropPart.insert(from: sender.draggingPasteboard, to: composer, editor: editor)
     }
 
     func end(_ composer: NativeComposer?) {
@@ -113,11 +108,12 @@ enum SplitDropPart: Sendable {
     case file(URL)
     case text(String)
     case image(Data)
+    case pdf(Data)
 
     static let attachmentTypes: [NSPasteboard.PasteboardType] = [
-        .fileURL, .URL, .png, .tiff, NSPasteboard.PasteboardType(UTType.jpeg.identifier),
+        .fileURL, .URL, .pdf, .png, NSPasteboard.PasteboardType(UTType.jpeg.identifier),
         NSPasteboard.PasteboardType(UTType.gif.identifier), NSPasteboard.PasteboardType(UTType.webP.identifier),
-        NSPasteboard.PasteboardType(UTType.heic.identifier)
+        NSPasteboard.PasteboardType(UTType.heic.identifier), .tiff
     ]
 
     static func decode(_ bytes: Data, type: UTType) -> Self? {
@@ -127,10 +123,19 @@ enum SplitDropPart: Sendable {
             guard ["https", "http"].contains(url.scheme?.lowercased()) else { return nil }
             return .text(url.absoluteString)
         }
+        if type == .pdf { return .pdf(bytes) }
         if type.conforms(to: .image) {
             if [.png, .jpeg, .gif, .webP].contains(type) { return .image(bytes) }
-            guard let bitmap = NSBitmapImageRep(data: bytes),
-                  let png = bitmap.representation(using: .png, properties: [:]) else { return nil }
+            // Bound the conversion of a TIFF or HEIC representation just as
+            // the native client bounds its image input.
+            guard bytes.count <= 64 * 1024 * 1024,
+                  let source = CGImageSourceCreateWithData(bytes as CFData, nil),
+                  let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceCreateThumbnailWithTransform: true,
+                    kCGImageSourceThumbnailMaxPixelSize: 2048
+                  ] as CFDictionary),
+                  let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else { return nil }
             return .image(png)
         }
         if type.conforms(to: .plainText),
@@ -140,43 +145,73 @@ enum SplitDropPart: Sendable {
         return nil
     }
 
-    static func read(_ board: NSPasteboard) -> [Self] {
-        (board.pasteboardItems ?? []).compactMap { item in
-            for kind in attachmentTypes + [.string] where item.types.contains(kind) {
-                guard let type = UTType(kind.rawValue), let data = item.data(forType: kind) else { continue }
-                if let part = decode(data, type: type) { return part }
-            }
-            return nil
+    private static func read(_ item: NSPasteboardItem) -> Self? {
+        // Prefer a local path, then the actual PDF or picture, and only
+        // then the source link sometimes supplied by a browser.
+        var link: Self?
+        for kind in attachmentTypes + [.string] where item.types.contains(kind) {
+            if kind == .string, let link { return link }
+            guard let type = UTType(kind.rawValue), let data = item.data(forType: kind),
+                  let part = decode(data, type: type) else { continue }
+            if case .text = part, kind == .URL { link = part; continue }
+            return part
         }
+        return link
     }
 
     @MainActor @discardableResult
-    static func apply(_ parts: [Self], to composer: NativeComposer, editor: SplitDraftEditor.Editor? = nil) -> Bool {
-        guard !parts.isEmpty else { return false }
-        var files: [URL] = []
-        var strings: [String] = []
-        for part in parts {
-            switch part {
-            case .file(let url): files.append(url)
-            case .text(let value): strings.append(value)
+    static func insert(from board: NSPasteboard, to composer: NativeComposer,
+                       editor: SplitDraftEditor.Editor? = nil) -> Bool {
+        let initialCount = composer.files.count
+        let current = editor ?? (NSApp?.keyWindow?.firstResponder as? SplitDraftEditor.Editor)
+        let target = current.flatMap { $0.composer === composer && $0.isEditable && $0.string == composer.text ? $0 : nil }
+        let selection = target?.selectedRange() ?? composer.selection
+        let range = Range(selection, in: composer.text)
+        var remaining = AgentInput.maxText - composer.text.count
+        if let range { remaining += composer.text[range].count }
+        if let quote = composer.quote { remaining -= quote.count + 2 }
+        var text = ""
+        var warning: String?
+        // Materialize only one pasteboard payload at a time, in drag order.
+        // Keep the first rejection even when later items attach successfully.
+        for item in board.pasteboardItems ?? [] {
+            switch autoreleasepool(invoking: { read(item) }) {
+            case .file(let url): composer.addFiles([url])
+            case .text(let value):
+                guard !value.isEmpty else { continue }
+                let count = value.count + (text.isEmpty ? 0 : 1)
+                guard count <= remaining else {
+                    warning = warning ?? "The dropped text is too long."
+                    continue
+                }
+                remaining -= count
+                if !text.isEmpty { text += "\n" }
+                text += value
+                continue
             case .image(let data): composer.pasteImage(data)
+            case .pdf(let data): composer.pastePDF(data)
+            case nil:
+                warning = warning ?? "Some items couldn’t be read. Use + to select local files."
+                continue
             }
+            warning = warning ?? composer.error
         }
-        if !files.isEmpty { composer.addFiles(files) }
-        let text = strings.joined(separator: "\n")
+        if let warning { composer.error = warning }
+        var inserted = composer.files.count > initialCount
         if !text.isEmpty {
-            let current = editor ?? (NSApp?.keyWindow?.firstResponder as? SplitDraftEditor.Editor)
-            if let current, current.composer === composer, current.isEditable, current.string == composer.text {
-                current.breakUndoCoalescing()
-                current.insertText(text, replacementRange: current.selectedRange())
-                current.breakUndoCoalescing()
-            } else if let range = Range(composer.selection, in: composer.text) {
-                let caret = composer.selection.location + text.utf16.count
+            if let target {
+                target.breakUndoCoalescing()
+                target.insertText(text, replacementRange: selection)
+                target.breakUndoCoalescing()
+                inserted = true
+            } else if let range {
+                let caret = selection.location + text.utf16.count
                 composer.text.replaceSubrange(range, with: text)
                 composer.selection = NSRange(location: caret, length: 0)
+                inserted = true
             }
+            composer.requestFocus()
         }
-        composer.requestFocus()
-        return true
+        return inserted
     }
 }

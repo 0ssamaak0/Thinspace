@@ -38,14 +38,17 @@ composer and a searchable sidebar of this provider’s saved chats.
 - Click the model name to choose a model and, when available, thinking
   effort. Thinspace queries the CLI, remembers your choices per provider
   and uses the CLI default if the list is unavailable. Use ⌘R to refresh.
-- Drop files onto the chat or the editor, click **+**, or paste an image.
-  Review the chips and remove any file before sending. Thinspace reads
-  selected files locally and includes their contents in the request.
-  Images are resized as needed. PDFs are rendered as pages. UTF-8 and
-  UTF-16 text, Markdown, code, CSV and JSON are supported.
-- The limit is 12 files and 20 MiB combined, with up to 12 images including
-  PDF pages and 150,000 characters of text. Individual models can impose
-  lower limits or accept text only.
+- Drop files onto the chat or the editor, click **+**, or paste an image
+  or PDF selection. Review the attachment chips before sending.
+- For PDFs and text documents, Thinspace gives the agent the file path.
+  The agent can request specific pages, render a chart or scan, or read
+  sections of UTF-8 or UTF-16 files including Markdown, code, CSV and JSON.
+  Ask about another page in a follow-up. If you move or change a file,
+  attach it again.
+- Each message can include up to 12 files. **PDFs have no page limit.**
+  Images have a combined 20 MiB limit. For PDF data copied to the clipboard
+  over 64 MiB, use **+** or drag the original file. The text prompt has a
+  150,000-character limit. Models can impose lower limits or accept text only.
 - Return sends, Shift-Return starts a new line and Stop cancels a response.
   You can draft a follow-up while a reply is arriving.
 - Ask for sources when searching. The provider decides when to use search.
@@ -81,15 +84,22 @@ clears WebKit sessions and leaves CLI sign-ins and native history alone.
 
 Native starts each CLI in `~/Thinspace`, separate from the source checkout.
 On first use it adds `AGENTS.md` and `CLAUDE.md` if missing. The instructions
-ask for conversation and web search by default. Existing files are preserved.
-The app sends prompts and selected attachments over standard input, declines
-interactive permission requests and uses each CLI’s available restrictions.
+ask for conversation and web search by default. Thinspace updates its own
+unchanged templates and preserves custom instructions.
+
+The CLI and provider can see document paths, requested content and submitted
+images. While answering, the CLI can start a local, read-only `read_attachment`
+tool over standard input and output. It accepts documents selected for the
+current chat, including earlier successful messages. It checks the original
+file’s identity before each read. A path in a prompt cannot grant access.
+Thinspace removes the temporary list of allowed files when the turn ends.
+It declines requests to execute commands, edit files or open additional folders.
 A local CLI runs with its own account, settings and capabilities. The working
 directory and assistant instructions alone do not sandbox a process.
 
 Regular native conversations, attachment references and CLI session IDs are
 saved locally in `~/Library/Application Support/Thinspace/Chats`. Generated
-files live under `~/Thinspace/Artifacts`, and pasted images under
+files live under `~/Thinspace/Artifacts`, and pasted files under
 `~/Thinspace/Pastes`. Removing a history entry removes Thinspace’s transcript.
 The CLI’s history, generated files and copies saved elsewhere remain.
 

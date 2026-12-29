@@ -62,6 +62,7 @@ struct ChatMessage: Identifiable, Codable, Equatable, Sendable {
     let role: ChatRole
     var text: String
     var attachments: [URL] = []
+    var documents: [AgentDocument]?
     var isError = false
 }
 
@@ -91,6 +92,7 @@ struct AgentRequest: Sendable {
 }
 
 enum AgentEvent: Sendable {
+    case documents([AgentDocument])
     case activity(String)
     case delta(String)
     case replace(String)

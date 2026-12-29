@@ -35,7 +35,7 @@ final class NativeComposer {
     @ObservationIgnored private var lastChat: [LLMProvider: NativeChat] = [:]
     @ObservationIgnored private var suspendedChat: NativeChat?
     @ObservationIgnored private var temporaryWorkspace: NativeWorkspace?
-    @ObservationIgnored private var pastedImages = Set<URL>()
+    @ObservationIgnored private var pastedFiles = Set<URL>()
 
     private struct Draft {
         var text: String
@@ -121,7 +121,7 @@ final class NativeComposer {
 
     func addFiles(_ urls: [URL]) {
         error = nil
-        var total = files.reduce(0) { $0 + ((try? $1.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) }
+        var imageBytes = files.filter(AgentInput.isImage).reduce(0) { $0 + ((try? $1.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) }
         for url in urls {
             guard url.isFileURL, url.host?.isEmpty != false || url.host == "localhost" else {
                 error = "Choose local files."
@@ -134,30 +134,58 @@ final class NativeComposer {
                 error = "Choose individual files that Thinspace can read."
                 continue
             }
-            guard files.count < 12, size <= AgentInput.maxBytes - total else {
-                error = "Attach up to 12 files and 20 MB per message."
+            guard files.count < AgentInput.maxFiles else {
+                error = "Attach up to 12 files per message."
                 break
             }
-            total += size
+            if AgentInput.isImage(file) {
+                guard size <= AgentInput.maxImageBytes - imageBytes else {
+                    error = "Use up to 20 MB of images per message."
+                    continue
+                }
+                imageBytes += size
+            }
             files.append(file)
         }
         requestFocus()
     }
 
     func pasteImage(_ data: Data) {
-        guard !data.isEmpty, data.count <= AgentInput.maxBytes else { error = "This image is too large."; return }
+        guard !data.isEmpty, data.count <= AgentInput.maxImageBytes else { error = "This image is too large."; return }
+        savePaste { try NativeArtifacts.saveImage(data, workspace: $0, chatID: chat.id) }
+    }
+
+    func pastePDF(_ data: Data) {
+        // A selection copied from Preview has bytes but no path. Bound the
+        // clipboard write only. File URLs go straight through addFiles.
+        guard data.count <= 64 * 1024 * 1024 else {
+            error = "This PDF is too large to paste. Use + to select the file."
+            return
+        }
+        guard data.prefix(1024).range(of: Data("%PDF-".utf8)) != nil else {
+            error = "Couldn’t read this PDF. Use + to select the file."
+            return
+        }
+        savePaste { try $0.save(data, named: "Document.pdf", in: chat.id) }
+    }
+
+    private func savePaste(_ save: (NativeWorkspace) throws -> URL) {
+        guard files.count < AgentInput.maxFiles else {
+            error = "Attach up to \(AgentInput.maxFiles) files per message."
+            return
+        }
         do {
             let path = fileWorkspace.root.appendingPathComponent("Pastes", isDirectory: true)
-            let workspace = NativeWorkspace(root: path)
-            let url = try NativeArtifacts.saveImage(data, workspace: workspace, chatID: chat.id)
-            pastedImages.insert(url)
+            guard fileWorkspace.contains(path) else { throw CocoaError(.fileWriteNoPermission) }
+            let url = try save(NativeWorkspace(root: path))
+            pastedFiles.insert(url)
             addFiles([url])
             if !files.contains(url) { discardPaste(url) }
-        } catch { self.error = "Can’t prepare the pasted image." }
+        } catch { self.error = "Can’t prepare the pasted attachment." }
     }
 
     private func discardPaste(_ url: URL) {
-        guard pastedImages.remove(url) != nil else { return }
+        guard pastedFiles.remove(url) != nil, fileWorkspace.contains(url) else { return }
         try? FileManager.default.removeItem(at: url)
     }
 
@@ -256,7 +284,7 @@ final class NativeComposer {
 
     func clearTemporaryFiles() {
         if let directory = temporaryWorkspace?.root {
-            pastedImages = pastedImages.filter { !$0.path.hasPrefix(directory.path + "/") }
+            pastedFiles = pastedFiles.filter { !$0.path.hasPrefix(directory.path + "/") }
             try? FileManager.default.removeItem(at: directory)
         }
         temporaryWorkspace = nil
@@ -292,10 +320,12 @@ final class NativeComposer {
             var nextFlush = clock.now
             var answer = self.chat.messages[reply]
             var session: String?
+            var documents: [AgentDocument]?
             do {
                 for try await event in AgentProtocol.stream(request, executable: executable, workspace: workspace) {
                     try Task.checkCancellation()
                     switch event {
+                    case .documents(let files): documents = files
                     case .session(let key): session = key
                     case .activity(let label): self.status = label
                     case .delta(let piece):
@@ -320,8 +350,11 @@ final class NativeComposer {
                         try NativeArtifacts.render(complete, workspace: output, chatID: id)
                     }.value
                 } catch { self.error = "Couldn’t save an artifact. Its contents are in the reply." }
+                // Only completed turns can make attachments available again.
+                // A failed or cancelled turn may still display a partial reply.
+                try Task.checkCancellation()
+                self.chat.messages[reply - 1].documents = documents
                 self.chat.session = session ?? self.chat.session
-                self.pastedImages.subtract(request.files)
             } catch {
                 let reason = Task.isCancelled ? "Response stopped." :
                     (error as? AgentFailure)?.message ?? "Couldn’t send. Check your files and CLI sign-in."
@@ -334,6 +367,7 @@ final class NativeComposer {
                 answer.text += (answer.text.isEmpty ? "" : "\n\n") + reason
                 answer.isError = true
             }
+            self.pastedFiles.subtract(request.files)
             self.chat.messages[reply] = answer
             self.chat.updated = Date()
             if !self.isTemporary {

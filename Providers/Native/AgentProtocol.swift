@@ -30,6 +30,13 @@ enum AgentProtocol {
                     try workspace.prepare()
                     try client.check()
                     let input = try AgentInput(request)
+                    if let reader = input.reader {
+                        stream.onTermination = { _ in
+                            reader.revoke()
+                            client.cancel()
+                        }
+                    }
+                    defer { input.reader?.revoke() }
                     let session = AgentTurn(request, input: input, workspace: workspace) { stream.yield($0) }
                     try client.run(executable, session.arguments, cwd: workspace.root, timeout: 240,
                                    input: session.initialMessage) { line, send in
@@ -39,6 +46,8 @@ enum AgentProtocol {
                     guard session.completed else {
                         throw AgentFailure("\(request.provider.cliName) closed before answering. Check its installation and sign-in.")
                     }
+                    // Only successful turns can grant access on a follow-up.
+                    if !input.documents.isEmpty { stream.yield(.documents(input.documents)) }
                     stream.finish()
                 } catch {
                     stream.finish(throwing: error)
@@ -61,6 +70,7 @@ final class AgentTurn {
     private var finalAnswer = ""
     private var outputSize = 0
     private var currentMessage = ""
+    private var attachmentCalls = Set<String>()
     private(set) var completed = false
 
     init(_ request: AgentRequest, input: AgentInput, workspace: NativeWorkspace,
@@ -78,6 +88,10 @@ final class AgentTurn {
         case .gemini: return ["acp", "--stdio", "--sandbox"]
         case .claude:
             var args = AgentProtocol.claudeFlags + ["--append-system-prompt", NativeWorkspace.instructions]
+            if let reader = input.reader {
+                args += ["--mcp-config", reader.claudeConfig,
+                         "--allowedTools", "mcp__\(AgentAttachmentTool.server)__\(AgentAttachmentTool.name)"]
+            }
             if request.temporary { args += ["--no-session-persistence"] }
             else if let sessionID { args += ["--resume", sessionID] }
             if let model = request.model { args += ["--model", model.id] }
@@ -105,13 +119,27 @@ final class AgentTurn {
             throw AgentFailure.reported(String(describing: error), provider: request.provider)
         }
         let method = json["method"] as? String ?? ""
+        let params = json["params"] as? AgentJSON ?? [:]
         if let id = json["id"], !method.isEmpty {
-            // Chat mode never grants a server permission to execute a command,
-            // access a new directory, start a terminal or edit local files.
+            // Only our own read tool can be authorized. Decline all command,
+            // terminal, directory and edit requests.
             var response: AgentJSON = ["jsonrpc": "2.0", "id": id]
             switch method {
             case "session/request_permission":
-                response["result"] = ["outcome": ["outcome": "cancelled"]]
+                var outcome = ["outcome": "cancelled"]
+                if request.provider == .gemini, active, let sessionID,
+                   params["sessionId"] as? String == sessionID,
+                   let call = params["toolCall"] as? AgentJSON,
+                   let callID = call["toolCallId"] as? String, !callID.isEmpty,
+                   input.reader?.permits(call) == true,
+                   let options = params["options"] as? [AgentJSON],
+                   let option = options.first(where: { $0["kind"] as? String == "allow_once" }),
+                   let key = option["optionId"] as? String, !key.isEmpty {
+                    attachmentCalls.insert(callID)
+                    emit(.activity("Reading attachment…"))
+                    outcome = ["outcome": "selected", "optionId": key]
+                }
+                response["result"] = ["outcome": outcome]
             case "item/commandExecution/requestApproval", "item/fileChange/requestApproval":
                 response["result"] = ["decision": "decline"]
             default: response["error"] = ["code": -32601, "message": "Unavailable in chat mode"] as AgentJSON
@@ -121,7 +149,6 @@ final class AgentTurn {
         }
         let id = json["id"] as? Int
         let result = json["result"] as? AgentJSON ?? [:]
-        let params = json["params"] as? AgentJSON ?? [:]
         switch request.provider {
         case .chatgpt: try codex(id: id, result: result, method: method, params: params, send: send)
         case .gemini: try agy(id: id, result: result, method: method, params: params, send: send)
@@ -181,10 +208,16 @@ final class AgentTurn {
     private func codex(id: Int?, result: AgentJSON, method: String, params: AgentJSON, send: AgentProcess.Write) throws {
         if id == 1 {
             try send(AgentProtocol.notification("initialized"))
+            var config: AgentJSON = ["web_search": "live", "features.shell_tool": false, "features.multi_agent": false]
+            if let reader = input.reader {
+                var server = reader.spec
+                server["required"] = true
+                config["mcp_servers"] = [AgentAttachmentTool.server: server]
+            }
             var settings: AgentJSON = [
                 "cwd": workspace.root.path, "approvalPolicy": "never", "sandbox": "read-only",
                 "developerInstructions": NativeWorkspace.instructions,
-                "config": ["web_search": "live", "features.shell_tool": false, "features.multi_agent": false] as AgentJSON
+                "config": config
             ]
             if let model = request.model { settings["model"] = model.id }
             if let sessionID {
@@ -201,6 +234,7 @@ final class AgentTurn {
             sessionID = key
             var content: [AgentJSON] = [["type": "text", "text": input.text]]
             content += input.images.map { ["type": "image", "url": "data:\($0.mime);base64,\($0.base64)"] }
+            content += input.localImages.map { ["type": "localImage", "path": $0] }
             var params: AgentJSON = ["threadId": key, "input": content]
             if let effort = request.effort { params["effort"] = effort }
             if let model = request.model { params["model"] = model.id }
@@ -219,6 +253,8 @@ final class AgentTurn {
             case "item/started":
                 switch item["type"] as? String {
                 case "webSearch": emit(.activity("Searching the web…"))
+                case "mcpToolCall" where item["server"] as? String == AgentAttachmentTool.server:
+                    emit(.activity("Reading attachment…"))
                 case "imageGeneration": emit(.activity("Creating an image…"))
                 case "agentMessage": emit(.activity("Replying…"))
                 default: break
@@ -245,7 +281,14 @@ final class AgentTurn {
     private func agy(id: Int?, result: AgentJSON, method: String, params: AgentJSON, send: AgentProcess.Write) throws {
         switch id {
         case 1:
-            var setup: AgentJSON = ["cwd": workspace.root.path, "mcpServers": []]
+            var servers: [AgentJSON] = []
+            if let reader = input.reader {
+                var server = reader.spec
+                server["name"] = AgentAttachmentTool.server
+                server["env"] = [AgentJSON]()
+                servers.append(server)
+            }
+            var setup: AgentJSON = ["cwd": workspace.root.path, "mcpServers": servers]
             if let sessionID {
                 setup["sessionId"] = sessionID
                 try send(AgentProtocol.rpc(2, "session/load", setup))
@@ -276,6 +319,8 @@ final class AgentTurn {
                 else { agyMedia(content) }
             case "tool_call", "tool_call_update":
                 if update["kind"] as? String == "search" { emit(.activity("Searching…")) }
+                // A page read from a PDF is source material, not a new output.
+                if let id = update["toolCallId"] as? String, attachmentCalls.contains(id) { return }
                 // ACP tools can return an image inside a content block. Only
                 // decode inline bytes, never fetch a model-supplied URI.
                 for part in update["content"] as? [AgentJSON] ?? [] where part["type"] as? String == "content" {
@@ -315,6 +360,9 @@ final class AgentTurn {
                 delta(part["text"] as? String)
             } else if let part = event["content_block"] as? AgentJSON, part["name"] as? String == "WebSearch" {
                 emit(.activity("Searching the web…"))
+            } else if let part = event["content_block"] as? AgentJSON,
+                      part["name"] as? String == "mcp__\(AgentAttachmentTool.server)__\(AgentAttachmentTool.name)" {
+                emit(.activity("Reading attachment…"))
             }
         case "assistant":
             guard let message = json["message"] as? AgentJSON, let blocks = message["content"] as? [AgentJSON] else { return }

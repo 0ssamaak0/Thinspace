@@ -54,7 +54,7 @@ final class AgentCatalogTests: XCTestCase {
         XCTAssertEqual(models.last?.requestID(effort: nil), "gemini-b")
     }
 
-    func testWorkspaceOnlyInstallsMissingInstructions() throws {
+    func testWorkspaceInstallsMissingInstructionsAndPreservesCustomInstructions() throws {
         let workspace = NativeWorkspace(root: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
         defer { try? FileManager.default.removeItem(at: workspace.root) }
         try workspace.prepare()
@@ -65,6 +65,28 @@ final class AgentCatalogTests: XCTestCase {
         try workspace.prepare()
         XCTAssertEqual(try String(contentsOf: claude, encoding: .utf8), "My own instructions")
         XCTAssertTrue(try String(contentsOf: agents, encoding: .utf8).contains("search assistant"))
+    }
+
+    func testWorkspaceUpgradesOnlyUnmodifiedInstructionTemplates() throws {
+        let workspace = NativeWorkspace(root: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+        defer { try? FileManager.default.removeItem(at: workspace.root) }
+        try workspace.prepare()
+        let agents = workspace.root.appendingPathComponent("AGENTS.md")
+        let claude = workspace.root.appendingPathComponent("CLAUDE.md")
+        let external = workspace.root.appendingPathComponent("template.md")
+        let original = NativeWorkspace.previousInstructions + "\n"
+        XCTAssertFalse(original.contains("read_attachment"))
+        try original.write(to: agents, atomically: true, encoding: .utf8)
+        try original.write(to: external, atomically: true, encoding: .utf8)
+        try FileManager.default.removeItem(at: claude)
+        try FileManager.default.createSymbolicLink(at: claude, withDestinationURL: external)
+
+        try workspace.prepare()
+        let instructions = try String(contentsOf: agents, encoding: .utf8)
+        XCTAssertEqual(instructions, NativeWorkspace.instructions + "\n")
+        XCTAssertTrue(instructions.contains("read_attachment"))
+        XCTAssertEqual(try String(contentsOf: claude, encoding: .utf8), original)
+        XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: claude.path), external.path)
     }
 
     func testConcurrentFirstRunHasConsistentInstructions() async throws {

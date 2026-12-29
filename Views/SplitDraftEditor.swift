@@ -273,7 +273,10 @@ struct SplitDraftEditor: NSViewRepresentable {
 
         private func insertAttachments(from board: NSPasteboard) -> Bool {
             guard let composer, board.availableType(from: SplitDropPart.attachmentTypes) != nil else { return false }
-            return SplitDropPart.apply(SplitDropPart.read(board), to: composer, editor: self)
+            SplitDropPart.insert(from: board, to: composer, editor: self)
+            // A rejected or duplicate attachment should not fall through
+            // into NSTextView's plain-text filename paste.
+            return true
         }
     }
 }

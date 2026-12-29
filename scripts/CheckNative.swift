@@ -1,4 +1,5 @@
 import CoreGraphics
+import CoreText
 import Foundation
 import ImageIO
 
@@ -7,6 +8,7 @@ import ImageIO
 @main
 struct CheckNative {
     static func main() async {
+        if AgentAttachmentTool.runIfRequested() { return }
         let arguments = Array(CommandLine.arguments.dropFirst())
         let live = arguments.first == "--live"
         let providers: [LLMProvider]
@@ -47,45 +49,75 @@ struct CheckNative {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false,
                                                 attributes: [.posixPermissions: 0o700])
         defer { try? FileManager.default.removeItem(at: root) }
-        let note = root.appendingPathComponent("Note.txt")
+        let note = root.appendingPathComponent("Sample note.txt")
+        let paper = root.appendingPathComponent("Sample paper.pdf")
         let picture = root.appendingPathComponent("Sample.png")
         let code = "THIN-" + UUID().uuidString.prefix(6)
+        let first = "START-" + UUID().uuidString.prefix(6)
+        let last = "END-" + UUID().uuidString.prefix(6)
         try Data("Lookup code \(code)".utf8).write(to: note)
         try makeImage(picture)
+        try makePDF(paper, first: first, last: last)
 
         print("Testing", model.name, "with two synthetic messages. Provider quota applies.")
         var session: String?
+        var history: [ChatMessage] = []
         for step in 0...1 {
             let prompt = step == 0
-                ? "Return a single CSV row containing the left color, right color and lookup code from the attachments. Use a fenced block with opening line ```artifact report.csv. No tools."
-                : "Repeat only the lookup code from the previous message. No tools."
+                ? "Return a single CSV row with the left color, right color, lookup code from the note, and the code on page 35 of the PDF. Use read_attachment for the note and page 35. Use a fenced block with opening line ```artifact report.csv."
+                : "Use read_attachment on page 1 of the previous PDF. Return the code on that page and the lookup code from your previous answer. No other text."
             let effort = step == 0 ? model.efforts.first : model.efforts.dropFirst().first ?? model.defaultEffort
             let request = AgentRequest(provider: provider, model: model, effort: effort, session: session,
-                                       temporary: false, text: prompt, files: step == 0 ? [picture, note] : [])
+                                       temporary: false, text: prompt, files: step == 0 ? [picture, note, paper] : [],
+                                       history: history)
             var answer = ""
+            var read = false
             for try await event in AgentProtocol.stream(request, executable: executable, workspace: .home) {
                 switch event {
+                case .documents(let docs):
+                    history.append(ChatMessage(role: .user, text: prompt, attachments: request.files, documents: docs))
+                case .activity("Reading attachment…"): read = true
                 case .delta(let piece): answer += piece
                 case .replace(let value): answer = value
                 case .session(let id): session = id
                 default: break
                 }
             }
+            guard read else { throw AgentFailure("No attachment read detected on turn \(step + 1).") }
             if step == 0 {
                 let result = try NativeArtifacts.render(ChatMessage(role: .assistant, text: answer),
                                                         workspace: NativeWorkspace(root: root), chatID: UUID())
                 guard session?.isEmpty == false, let file = result.attachments.first,
                       file.pathExtension == "csv",
                       let csv = try? String(contentsOf: file, encoding: .utf8).lowercased(),
-                      csv.range(of: "blue.*yellow.*" + code.lowercased(), options: .regularExpression) != nil else {
+                      csv.range(of: "blue.*yellow.*" + code.lowercased() + ".*" + last.lowercased(),
+                                options: .regularExpression) != nil else {
                     throw AgentFailure("The first turn lacked a session or the expected CSV contents.")
                 }
-                print("Verified image, note and CSV.")
-            } else if !answer.contains(code) {
-                throw AgentFailure("The follow-up did not recall the code.")
+                print("Verified image, note, PDF page 35 and CSV.")
+            } else if !answer.contains(code) || !answer.contains(first) {
+                throw AgentFailure("The follow-up did not recall the code or read page 1.")
             }
         }
-        print("Verified conversation resume.")
+        print("Verified conversation resume and a fresh read of PDF page 1.")
+    }
+
+    static func makePDF(_ url: URL, first: String, last: String) throws {
+        var box = CGRect(x: 0, y: 0, width: 400, height: 300)
+        guard let context = CGContext(url as CFURL, mediaBox: &box, nil) else {
+            throw AgentFailure("Unable to create the test PDF.")
+        }
+        let font = CTFontCreateWithName("Helvetica" as CFString, 16, nil)
+        for page in 1...35 {
+            context.beginPDFPage(nil)
+            let value = page == 1 ? first : page == 35 ? last : "Sample page \(page)"
+            let label = NSAttributedString(string: value,
+                attributes: [NSAttributedString.Key(kCTFontAttributeName as String): font])
+            context.textPosition = CGPoint(x: 20, y: 250)
+            CTLineDraw(CTLineCreateWithAttributedString(label), context)
+            context.endPDFPage()
+        }
+        context.closePDF()
     }
 
     static func makeImage(_ url: URL) throws {

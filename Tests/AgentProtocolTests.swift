@@ -1,4 +1,5 @@
 import AppKit
+import CoreText
 import XCTest
 @testable import Thinspace
 
@@ -21,6 +22,27 @@ final class AgentProtocolTests: XCTestCase {
                      text: "Sample prompt", files: [])
     }
 
+    private func makeNote(_ name: String = "Sample note.txt", contents: String = "NOTECODE") throws -> URL {
+        try FileManager.default.createDirectory(at: workspace.root, withIntermediateDirectories: true)
+        let url = workspace.root.appendingPathComponent(name).standardizedFileURL
+        try Data(contents.utf8).write(to: url)
+        return url
+    }
+
+    private func read(_ reader: AgentAttachmentTool, path: String, tool: String = "read_attachment") throws -> AgentJSON {
+        let params: AgentJSON = ["name": tool, "arguments": ["path": path]]
+        let rpc = AgentProtocol.rpc(1, "tools/call", params)
+        let response = try XCTUnwrap(AgentAttachmentTool.response(to: rpc, files: reader.files))
+        return try XCTUnwrap(response["result"] as? AgentJSON)
+    }
+
+    private func checkReader(_ config: AgentJSON?, in client: Conversation) throws {
+        let server = try XCTUnwrap(config)
+        let reader = try XCTUnwrap(client.turn.input.reader)
+        XCTAssertEqual(server["command"] as? String, reader.command)
+        XCTAssertEqual(server["args"] as? [String], reader.arguments)
+    }
+
     private final class Conversation {
         var requests: [AgentJSON] = []
         var text = ""
@@ -32,6 +54,7 @@ final class AgentProtocolTests: XCTestCase {
         init(_ request: AgentRequest, _ workspace: NativeWorkspace) throws {
             turn = AgentTurn(request, input: try AgentInput(request), workspace: workspace) { [weak self] event in
                 switch event {
+                case .documents: break
                 case .activity(let label): self?.activities.append(label)
                 case .delta(let piece): self?.text += piece
                 case .replace(let value): self?.text = value
@@ -57,6 +80,7 @@ final class AgentProtocolTests: XCTestCase {
             XCTAssertEqual(client.params["cwd"] as? String, workspace.root.path)
             XCTAssertEqual(client.params["sandbox"] as? String, "read-only")
             XCTAssertEqual(client.params["approvalPolicy"] as? String, "never")
+            XCTAssertNil((client.params["config"] as? AgentJSON)?["mcp_servers"])
             try client.feed(["id": 2, "result": ["thread": ["id": "test"]]])
             XCTAssertEqual(client.method, "turn/start")
             XCTAssertEqual(client.params["model"] as? String, "example")
@@ -81,6 +105,7 @@ final class AgentProtocolTests: XCTestCase {
         try client.feed(["id": 1, "result": ["protocolVersion": 1]])
         XCTAssertEqual(client.method, "session/load")
         XCTAssertEqual(client.params["sessionId"] as? String, "prior")
+        XCTAssertEqual((client.params["mcpServers"] as? [AgentJSON])?.count, 0)
         let event: AgentJSON = ["method": "session/update", "params": [
             "sessionId": "prior", "update": ["sessionUpdate": "agent_message_chunk",
                                               "content": ["type": "text", "text": "reply"]] as AgentJSON] as AgentJSON]
@@ -108,6 +133,7 @@ final class AgentProtocolTests: XCTestCase {
         XCTAssertFalse(args.contains("Sample prompt"))
         XCTAssertTrue(args.contains("WebSearch"))
         XCTAssertFalse(args.contains("Bash"))
+        XCTAssertFalse(args.contains("--mcp-config"))
         try client.feed(["type": "stream_event", "event": ["delta": ["type": "text_delta", "text": "first"]]])
         XCTAssertEqual(client.text, "first")
         try client.feed(["type": "result", "subtype": "success", "session_id": session,
@@ -117,7 +143,7 @@ final class AgentProtocolTests: XCTestCase {
         XCTAssertTrue(client.turn.completed)
     }
 
-    func testNoPermissionPromptsAreApproved() throws {
+    func testUnrelatedPermissionPromptsAreDenied() throws {
         let codex = try Conversation(request(.chatgpt), workspace)
         for method in ["item/commandExecution/requestApproval", "item/fileChange/requestApproval"] {
             try codex.feed(["method": method, "id": 87])
@@ -160,17 +186,25 @@ final class AgentProtocolTests: XCTestCase {
         XCTAssertFalse(client.turn.completed)
     }
 
-    func testImageAndTextInputAreInlineWithoutOriginalPath() throws {
+    func testClaudeUsesInlineImagesAndReadsOnlySelectedDocumentPaths() throws {
         try workspace.prepare()
         var settings = request(.claude)
         let image = workspace.root.appendingPathComponent("test.png")
         try makeImage().write(to: image)
-        let note = workspace.root.appendingPathComponent("sample notes.txt")
-        try Data("NOTECODE".utf8).write(to: note)
+        let note = try makeNote()
         settings.files = [image, note]
         let client = try Conversation(settings, workspace)
-        XCTAssertTrue(client.turn.input.text.contains("NOTECODE"))
-        XCTAssertFalse(client.turn.input.text.contains(workspace.root.path))
+        XCTAssertFalse(client.turn.input.text.contains("NOTECODE"))
+        XCTAssertTrue(client.turn.input.text.contains(note.path))
+        XCTAssertFalse(client.turn.arguments.joined().contains(note.path))
+        XCTAssertTrue(client.turn.arguments.contains("--strict-mcp-config"))
+        let options = client.turn.arguments.drop(while: { $0 != "--mcp-config" })
+        let config = try XCTUnwrap(options.dropFirst().first)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(config.utf8)) as? AgentJSON)
+        let servers = try XCTUnwrap(json["mcpServers"] as? [String: AgentJSON])
+        XCTAssertEqual(servers.count, 1)
+        try checkReader(servers["thinspace"], in: client)
+        XCTAssertTrue(client.turn.arguments.contains("mcp__thinspace__read_attachment"))
         XCTAssertEqual(client.turn.input.images.count, 1)
         let message = try XCTUnwrap(client.turn.initialMessage["message"] as? AgentJSON)
         let blocks = try XCTUnwrap(message["content"] as? [AgentJSON])
@@ -180,22 +214,194 @@ final class AgentProtocolTests: XCTestCase {
         XCTAssertThrowsError(try AgentInput(settings))
     }
 
-    func testPDFBecomesAnImagePerPage() throws {
+    func testCodexPassesImagePathAndScopedReaderOnNewAndResumedTurns() throws {
+        let note = try makeNote("Plan \"東京\"\n2026.txt")
+        let image = workspace.root.appendingPathComponent("Sample image.png")
+        try makeImage().write(to: image)
+        for session in [nil, "past"] as [String?] {
+            var settings = request(.chatgpt, session: session)
+            settings.files = [image, note]
+            let client = try Conversation(settings, workspace)
+            try client.feed(["id": 1])
+            let config = try XCTUnwrap(client.params["config"] as? AgentJSON)
+            XCTAssertEqual(config["features.shell_tool"] as? Bool, false)
+            let servers = try XCTUnwrap(config["mcp_servers"] as? [String: AgentJSON])
+            XCTAssertEqual(servers.count, 1)
+            try checkReader(servers["thinspace"], in: client)
+            XCTAssertEqual(servers["thinspace"]?["required"] as? Bool, true)
+            XCTAssertEqual(client.turn.input.reader?.files.map(\.path), [note.path])
+
+            try client.feed(["id": 2, "result": ["thread": ["id": "test"]]])
+            let parts = try XCTUnwrap(client.params["input"] as? [AgentJSON])
+            XCTAssertEqual(parts.compactMap { $0["type"] as? String }, ["text", "localImage"])
+            XCTAssertEqual(parts.last?["path"] as? String, image.path)
+            let prompt = try XCTUnwrap(parts.first?["text"] as? String)
+            XCTAssertFalse(prompt.contains("NOTECODE"))
+            let line = try XCTUnwrap(prompt.split(separator: "\n").last)
+            let paths = try JSONDecoder().decode([String: [String]].self, from: Data(line.utf8))
+            XCTAssertEqual(paths["attached"], [note.path])
+        }
+    }
+
+    func testAgyGrantsOnlyOneReadOfAnExactAttachmentInTheActiveSession() throws {
+        let note = try makeNote()
+        var settings = request(.gemini, session: "prior")
+        settings.files = [note]
+        let client = try Conversation(settings, workspace)
+        try client.feed(["id": 1])
+        let servers = try XCTUnwrap(client.params["mcpServers"] as? [AgentJSON])
+        XCTAssertEqual(servers.count, 1)
+        XCTAssertEqual(servers.first?["name"] as? String, "thinspace")
+        try checkReader(servers.first, in: client)
+
+        func permission(session: String = "prior", id: String? = "file-read", action: String = "call_mcp_tool",
+                        server: String = "thinspace", tool: String = "read_attachment", path: String? = nil,
+                        offerOnce: Bool = true) throws -> [String: String] {
+            let raw: AgentJSON = ["ServerName": server, "ToolName": tool, "Arguments": ["path": path ?? note.path]]
+            var call: AgentJSON = ["name": action, "rawInput": raw]
+            if let id { call["toolCallId"] = id }
+            var options = [["kind": "allow_always", "optionId": "every-time"]]
+            if offerOnce { options.append(["kind": "allow_once", "optionId": "only-now"]) }
+            let params: AgentJSON = ["sessionId": session, "toolCall": call, "options": options]
+            try client.feed(AgentProtocol.rpc(44, "session/request_permission", params))
+            let result = try XCTUnwrap(client.requests.last?["result"] as? AgentJSON)
+            return try XCTUnwrap(result["outcome"] as? [String: String])
+        }
+
+        let denied = ["outcome": "cancelled"]
+        XCTAssertEqual(try permission(), denied) // Replaying history, before the prompt.
+        try client.feed(["id": 2])
+        try client.feed(["id": 3])
+        XCTAssertEqual(try permission(session: "other"), denied)
+        XCTAssertEqual(try permission(id: nil), denied)
+        XCTAssertEqual(try permission(id: ""), denied)
+        XCTAssertEqual(try permission(action: "run_command"), denied)
+        XCTAssertEqual(try permission(server: "another-server"), denied)
+        XCTAssertEqual(try permission(tool: "write_attachment"), denied)
+        XCTAssertEqual(try permission(path: note.path + ".bak"), denied)
+        XCTAssertEqual(try permission(offerOnce: false), denied)
+        XCTAssertTrue(client.activities.isEmpty)
+        XCTAssertEqual(try permission(), ["outcome": "selected", "optionId": "only-now"])
+        XCTAssertEqual(client.activities, ["Reading attachment…"])
+
+        // A rendered PDF page belongs to the prompt, so it must stay out of generated media.
+        let page: AgentJSON = ["type": "image", "mimeType": "image/png", "data": try makeImage().base64EncodedString()]
+        let update: AgentJSON = ["sessionUpdate": "tool_call_update", "toolCallId": "file-read",
+                                 "content": [["type": "content", "content": page] as AgentJSON]]
+        try client.feed(["method": "session/update", "params": ["sessionId": "prior", "update": update] as AgentJSON])
+        XCTAssertTrue(client.images.isEmpty)
+    }
+
+    func testReaderRejectsNeighborsOtherToolsAndSymlinkSubstitution() throws {
+        let note = try makeNote()
+        let neighbor = try makeNote("Neighbor.txt", contents: "PRIVATE")
+        var settings = request(.chatgpt)
+        settings.files = [note]
+        let reader = try XCTUnwrap(AgentInput(settings).reader)
+        let result = try read(reader, path: note.path)
+        XCTAssertEqual((result["content"] as? [AgentJSON])?.first?["text"] as? String, "NOTECODE")
+        XCTAssertEqual(try read(reader, path: neighbor.path)["isError"] as? Bool, true)
+        XCTAssertEqual(try read(reader, path: note.path, tool: "write_attachment")["isError"] as? Bool, true)
+
+        // Even a symlink pointing to the same inode must never bypass the path check.
+        let moved = workspace.root.appendingPathComponent("Moved.txt")
+        try FileManager.default.moveItem(at: note, to: moved)
+        XCTAssertEqual(try read(reader, path: note.path)["isError"] as? Bool, true)
+        try FileManager.default.createSymbolicLink(at: note, withDestinationURL: moved)
+        XCTAssertEqual(try read(reader, path: note.path)["isError"] as? Bool, true)
+        XCTAssertThrowsError(try AgentInput(settings))
+    }
+
+    func testOnlyUserSelectedDocumentsWithMatchingHistoryMetadataCanBeReopened() throws {
+        let note = try makeNote()
+        let other = try makeNote("Other.txt")
+        let document = try AgentDocument(url: note)
+        let invalid = [
+            ChatMessage(role: .user, text: note.path, attachments: [note]), // Pre-reader history.
+            ChatMessage(role: .user, text: "", attachments: [other], documents: [document]),
+            ChatMessage(role: .assistant, text: "", attachments: [note], documents: [document])
+        ]
+        var followUp = request(.chatgpt, session: "prior")
+        followUp.text = "Read \(note.path)"
+        followUp.history = try JSONDecoder().decode([ChatMessage].self, from: JSONEncoder().encode(invalid))
+        XCTAssertNil(try AgentInput(followUp).reader)
+
+        followUp.history.append(ChatMessage(role: .user, text: "", attachments: [note], documents: [document]))
+        for temporary in [false, true] {
+            followUp.temporary = temporary
+            let input = try AgentInput(followUp)
+            XCTAssertTrue(input.documents.isEmpty)
+            XCTAssertEqual(input.reader?.files, [document])
+        }
+
+        // Replacing a file with another of the same size requires a fresh selection.
+        try Data("REPLACED".utf8).write(to: note, options: .atomic)
+        let stale = try XCTUnwrap(AgentInput(followUp).reader)
+        XCTAssertEqual(try read(stale, path: note.path)["isError"] as? Bool, true)
+        followUp.files = [note]
+        let refreshed = try XCTUnwrap(AgentInput(followUp).reader)
+        XCTAssertEqual(refreshed.files.count, 1)
+        let result = try read(refreshed, path: note.path)
+        XCTAssertEqual((result["content"] as? [AgentJSON])?.first?["text"] as? String, "REPLACED")
+    }
+
+    func testReaderManifestIsPrivateContainsOnlyReferencesAndExpiresWithTurn() throws {
+        let note = try makeNote()
+        var settings = request(.claude, temporary: true)
+        settings.files = [note]
+        let folder = try autoreleasepool {
+            let input = try AgentInput(settings)
+            let reader = try XCTUnwrap(input.reader)
+            let folder = reader.manifest.deletingLastPathComponent()
+            let attributes = try FileManager.default.attributesOfItem(atPath: folder.path)
+            XCTAssertEqual((attributes[.posixPermissions] as? NSNumber)?.intValue, 0o700)
+            let data = try Data(contentsOf: reader.manifest)
+            XCTAssertEqual(try JSONDecoder().decode([AgentDocument].self, from: data), input.documents)
+            XCTAssertFalse(String(decoding: data, as: UTF8.self).contains("NOTECODE"))
+            return folder
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
+        XCTAssertEqual(try String(contentsOf: note, encoding: .utf8), "NOTECODE")
+    }
+
+    func testPDFReadsSelectedTextOrScannedPagesOnDemandBeyondPageTwelve() throws {
         try workspace.prepare()
         let url = workspace.root.appendingPathComponent("notes.pdf")
         var rectangle = CGRect(x: 0, y: 0, width: 400, height: 300)
         let context = try XCTUnwrap(CGContext(url as CFURL, mediaBox: &rectangle, nil))
-        for _ in 1...2 {
+        for page in 1...35 {
             context.beginPDFPage(nil)
             context.fill(CGRect(x: 20, y: 20, width: 80, height: 40))
+            if page != 4 {
+                let label = NSAttributedString(string: "Secret-\(page)", attributes: [.font: NSFont.systemFont(ofSize: 16)])
+                context.textPosition = CGPoint(x: 20, y: 250)
+                CTLineDraw(CTLineCreateWithAttributedString(label), context)
+            }
             context.endPDFPage()
         }
         context.closePDF()
         var settings = request(.chatgpt)
         settings.files = [url]
         let input = try AgentInput(settings)
-        XCTAssertEqual(input.images.count, 2)
-        XCTAssertTrue(input.text.contains("page 2"))
+        XCTAssertTrue(input.images.isEmpty && input.localImages.isEmpty)
+        XCTAssertTrue(input.text.contains(url.path))
+        XCTAssertFalse(input.text.contains("Secret"))
+        let file = try XCTUnwrap(input.reader?.files.first)
+        let range = try file.read(["page": 34, "end_page": 35])
+        let text = try XCTUnwrap(range.first?["text"] as? String)
+        XCTAssertTrue(text.contains("35 pages"))
+        XCTAssertTrue(text.contains("Secret-34"))
+        XCTAssertTrue(text.contains("Secret-35"))
+        XCTAssertFalse(text.contains("Secret-33"))
+        XCTAssertEqual(range.count, 1)
+        for args: AgentJSON in [["page": 4], ["page": 35, "as_image": true]] {
+            let result = try file.read(args)
+            XCTAssertEqual(result.last?["type"] as? String, "image")
+            XCTAssertFalse(try XCTUnwrap(result.last?["data"] as? String).isEmpty)
+        }
+        XCTAssertThrowsError(try file.read(["page": 36]))
+        XCTAssertThrowsError(try file.read(["page": 0]))
+        XCTAssertThrowsError(try file.read(["page": 10, "end_page": 2]))
     }
 
     func testGeneratedImageEventValidatesBytesAndRejectsOutsideFile() throws {

@@ -142,6 +142,9 @@ final class SplitComposerTests: XCTestCase {
         let (composer, _, directory) = try fixture(executable: executable)
         composer.activate(selecting: .claude)
         try await wait { composer.info.availability == .ready }
+        let note = directory.appendingPathComponent("Note.txt")
+        try Data("sample".utf8).write(to: note)
+        composer.addFiles([note])
         composer.text = "test"
         composer.send()
         try await wait { !composer.generating }
@@ -149,6 +152,7 @@ final class SplitComposerTests: XCTestCase {
         let persisted = await history.load()
         XCTAssertEqual(composer.chat.messages.last?.text, "Hello there")
         XCTAssertEqual(composer.chat.session, "mock-session")
+        XCTAssertEqual(persisted.first?.messages.first?.documents, [try AgentDocument(url: note)])
         XCTAssertEqual(persisted, [composer.chat])
         composer.toggleTemporary()
         composer.text = "temporary test"
@@ -163,19 +167,68 @@ final class SplitComposerTests: XCTestCase {
         XCTAssertEqual(composer.chat, persisted.first)
     }
 
-    func testStopCancelsWaitingProcessWithoutRecordingEmptyReply() async throws {
-        let executable = try localProcess("read -r line\nexec /bin/sleep 15\n")
-        let (composer, _, _) = try fixture(executable: executable)
+    func testFailedPartialReplyDoesNotRenewItsAttachmentGrant() async throws {
+        let executable = try localProcess(#"""
+        read -r line
+        printf '%s\n' '{"type":"stream_event","event":{"delta":{"type":"text_delta","text":"Partial reply"}}}'
+        printf '%s\n' '{"type":"result","subtype":"error","is_error":true,"result":"Stopped"}'
+        """#)
+        let (composer, _, directory) = try fixture(executable: executable)
         composer.activate(selecting: .claude)
         try await wait { composer.info.availability == .ready }
+        let note = directory.appendingPathComponent("Unsent note.txt")
+        try Data("sample".utf8).write(to: note)
+        composer.addFiles([note])
+        composer.send()
+        try await wait { !composer.generating }
+        let history = NativeHistory(directory: directory.appendingPathComponent("Saved"))
+        let persisted = await history.load()
+        let messages = try XCTUnwrap(persisted.first?.messages)
+        XCTAssertEqual(messages.first?.attachments, [note])
+        XCTAssertNil(messages.first?.documents)
+        XCTAssertTrue(messages.last?.text.hasPrefix("Partial reply") == true)
+        XCTAssertEqual(messages.last?.isError, true)
+        let followUp = AgentRequest(provider: .claude, model: nil, effort: nil, session: nil,
+                                    temporary: false, text: "Try again", files: [], history: messages)
+        XCTAssertNil(try AgentInput(followUp).reader)
+    }
+
+    func testStopRevokesAccessAndRestoresDraftWithoutRecordingEmptyReply() async throws {
+        let executable = try localProcess(#"""
+        read -r line
+        while [ "$#" -gt 1 ]; do
+            if [ "$1" = "--mcp-config" ]; then
+                printf '%s' "$2" > reader.pending
+                /bin/mv reader.pending reader.json
+                break
+            fi
+            shift
+        done
+        exec /bin/sleep 15
+        """#)
+        let (composer, _, directory) = try fixture(executable: executable)
+        composer.activate(selecting: .claude)
+        try await wait { composer.info.availability == .ready }
+        let note = directory.appendingPathComponent("Note.txt")
+        try Data("sample".utf8).write(to: note)
+        composer.addFiles([note])
         composer.text = "cancel me"
         composer.send()
-        try await Task.sleep(for: .milliseconds(130))
+        let config = directory.appendingPathComponent("reader.json")
+        try await wait { FileManager.default.fileExists(atPath: config.path) }
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: config)) as? AgentJSON)
+        let servers = try XCTUnwrap(json["mcpServers"] as? [String: AgentJSON])
+        let arguments = try XCTUnwrap(servers["thinspace"]?["args"] as? [String])
+        let manifest = URL(fileURLWithPath: try XCTUnwrap(arguments.last))
+        XCTAssertEqual(AgentAttachmentTool.loadManifest(manifest), [try AgentDocument(url: note)])
         XCTAssertTrue(composer.generating)
         composer.switchProvider(.gemini)
         XCTAssertEqual(composer.provider, .claude)
         composer.stop()
         try await wait { !composer.generating }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: manifest.path))
+        XCTAssertEqual(composer.files, [note])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: note.path))
         XCTAssertEqual(composer.text, "cancel me")
         XCTAssertTrue(composer.conversations.isEmpty)
         XCTAssertTrue(composer.chat.messages.isEmpty)
@@ -281,12 +334,104 @@ final class SplitComposerTests: XCTestCase {
         composer.toggleTemporary()
     }
 
-    func testPastedImageIsRemovedWhenDiscardedAndTemporaryFilesExpire() throws {
+    func testPastePDFPrefersOriginalBytesOverPreviewAndCleansUp() throws {
+        let (composer, _, directory) = try fixture()
+        let source = directory.appendingPathComponent("Sample.pdf")
+        var box = CGRect(x: 0, y: 0, width: 300, height: 400)
+        let context = try XCTUnwrap(CGContext(source as CFURL, mediaBox: &box, nil))
+        for _ in 1...17 {
+            context.beginPDFPage(nil)
+            context.fill(CGRect(x: 10, y: 10, width: 30, height: 30))
+            context.endPDFPage()
+        }
+        context.closePDF()
+        let bytes = try Data(contentsOf: source)
+        let item = NSPasteboardItem()
+        item.setData(bytes, forType: .pdf)
+        item.setData(try samplePNG(), forType: .png)
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        XCTAssertTrue(board.writeObjects([item]))
+        let editor = SplitDraftEditor.Editor(frame: NSRect(x: 0, y: 0, width: 400, height: 32))
+        editor.composer = composer
+        editor.presented = true
+        editor.isEditable = true
+        editor.apply(text: composer.text, selection: composer.selection, revision: composer.draftRevision)
+        XCTAssertTrue(editor.readSelection(from: board, type: .pdf))
+        let staged = try XCTUnwrap(composer.files.first)
+        XCTAssertEqual(staged.pathExtension, "pdf")
+        XCTAssertEqual(try Data(contentsOf: staged), bytes)
+        composer.removeFile(staged)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: staged.path))
+        composer.toggleTemporary()
+        XCTAssertTrue(SplitDropPart.insert(from: board, to: composer))
+        let temporary = try XCTUnwrap(composer.files.first)
+        composer.toggleTemporary()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: temporary.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: source.path))
+    }
+
+    func testMixedDropKeepsFileAndImageOrderAndPreservesRejections() throws {
+        let (composer, _, directory) = try fixture()
+        let file = directory.appendingPathComponent("Local note.txt")
+        try Data("note".utf8).write(to: file)
+        let png = try samplePNG()
+        let local = NSPasteboardItem()
+        local.setString(file.absoluteString, forType: .fileURL)
+        local.setData(png, forType: .png)
+        let image = NSPasteboardItem()
+        image.setString("https://example.com/image.png", forType: .URL)
+        image.setData(png, forType: .png)
+        let bad = NSPasteboardItem()
+        bad.setData(Data("Invalid".utf8), forType: .pdf)
+        bad.setString("preview", forType: .string)
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        XCTAssertTrue(board.writeObjects([local, bad, image]))
+        XCTAssertTrue(SplitDropPart.insert(from: board, to: composer))
+        XCTAssertEqual(composer.files.count, 2)
+        XCTAssertEqual(composer.files.first, file)
+        XCTAssertEqual(composer.files.last?.pathExtension, "png")
+        XCTAssertTrue(composer.text.isEmpty)
+        XCTAssertNotNil(composer.error)
+        board.clearContents()
+        XCTAssertTrue(board.writeObjects([directory as NSURL]))
+        XCTAssertFalse(SplitDropPart.insert(from: board, to: composer))
+        XCTAssertEqual(composer.files.count, 2)
+    }
+
+    func testDroppedTextAccountsForSelectionQuoteAndSeparators() throws {
         let (composer, _, _) = try fixture()
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        composer.replaceQuote("Q")
+        composer.text = String(repeating: "x", count: AgentInput.maxText - 5)
+        composer.selection = NSRange(location: composer.text.utf16.count, length: 0)
+        XCTAssertTrue(board.writeObjects(["A" as NSString, "B" as NSString]))
+        XCTAssertTrue(SplitDropPart.insert(from: board, to: composer))
+        // The extra newline before B would exceed the limit.
+        XCTAssertTrue(composer.text.hasSuffix("A"))
+        XCTAssertNotNil(composer.error)
+        XCTAssertEqual(composer.message.count, AgentInput.maxText - 1)
+        board.clearContents()
+        XCTAssertTrue(board.writeObjects(["CD" as NSString]))
+        XCTAssertFalse(SplitDropPart.insert(from: board, to: composer))
+        composer.selection = NSRange(location: 0, length: 1)
+        XCTAssertTrue(SplitDropPart.insert(from: board, to: composer))
+        XCTAssertTrue(composer.text.hasPrefix("CD"))
+        XCTAssertEqual(composer.message.count, AgentInput.maxText)
+    }
+
+    private func samplePNG() throws -> Data {
         let image = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 8, pixelsHigh: 8,
             bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
             bytesPerRow: 0, bitsPerPixel: 0))
-        let data = try XCTUnwrap(image.representation(using: .png, properties: [:]))
+        return try XCTUnwrap(image.representation(using: .png, properties: [:]))
+    }
+
+    func testPastedImageIsRemovedWhenDiscardedAndTemporaryFilesExpire() throws {
+        let (composer, _, _) = try fixture()
+        let data = try samplePNG()
         composer.pasteImage(data)
         let normal = try XCTUnwrap(composer.files.first)
         XCTAssertTrue(FileManager.default.fileExists(atPath: normal.path))
@@ -298,6 +443,17 @@ final class SplitComposerTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: temporary.path))
         composer.toggleTemporary()
         XCTAssertFalse(FileManager.default.fileExists(atPath: temporary.path))
+    }
+
+    func testPastingRejectsRedirectedStagingDirectory() throws {
+        let (composer, _, directory) = try fixture()
+        let (_, _, elsewhere) = try fixture()
+        try FileManager.default.createSymbolicLink(at: directory.appendingPathComponent("Pastes"),
+                                                   withDestinationURL: elsewhere)
+        composer.pasteImage(try samplePNG())
+        XCTAssertTrue(composer.files.isEmpty)
+        XCTAssertNotNil(composer.error)
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: elsewhere.path).isEmpty)
     }
 
     func testArtifactsAreExplicitUniqueAndStayInsideWorkspace() throws {
