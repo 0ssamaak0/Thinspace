@@ -64,7 +64,8 @@ app can still run the usual CLI availability checks.
    The panel and draft should stay in place. Check that the effort slider
    steps through only the selected model’s levels and disappears for models
    with fewer than two choices.
-5. Drag beside the model pill to move the bar, then double-click the same
+5. Drag the model name to move the bar. The picker should stay closed
+   until you click it. Drag beside the model pill, then double-click that
    space. The main window should show the draft and file chips in one
    composer. Check that the floating bar has no expand button for a new
    draft. Once it contains a conversation, click the expand button in the

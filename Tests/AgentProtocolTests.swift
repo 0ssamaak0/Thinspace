@@ -71,6 +71,13 @@ final class AgentProtocolTests: XCTestCase {
         var params: AgentJSON { requests.last?["params"] as? AgentJSON ?? [:] }
     }
 
+    func testCodexInitializeUsesAppVersion() throws {
+        let version = try XCTUnwrap(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)
+        let params = try XCTUnwrap(AgentProtocol.codexInitialize["params"] as? AgentJSON)
+        let client = try XCTUnwrap(params["clientInfo"] as? [String: String])
+        XCTAssertEqual(client, ["name": "thinspace", "version": version])
+    }
+
     func testCodexNewTurnAndResumeSendModelEffortAndReadOnlyPolicy() throws {
         for session in [nil, "past"] as [String?] {
             let client = try Conversation(request(.chatgpt, session: session), workspace)
@@ -300,6 +307,38 @@ final class AgentProtocolTests: XCTestCase {
             let line = try XCTUnwrap(prompt.split(separator: "\n").last)
             let paths = try JSONDecoder().decode([String: [String]].self, from: Data(line.utf8))
             XCTAssertEqual(paths["attached"], [note.path])
+        }
+    }
+
+    func testLargeImagesUsePathsInOrderEvenAlongsideConvertedFormats() throws {
+        try workspace.prepare()
+        let first = workspace.root.appendingPathComponent("Large.png")
+        let second = workspace.root.appendingPathComponent("Convert.tiff")
+        let last = workspace.root.appendingPathComponent("Last.PNG")
+        let png = try makeImage()
+        try png.write(to: first)
+        // Extend the file past 20 MiB without allocating a large bitmap.
+        let handle = try FileHandle(forWritingTo: first)
+        try handle.truncate(atOffset: 21 * 1024 * 1024)
+        try handle.close()
+        try XCTUnwrap(NSBitmapImageRep(data: png)?.tiffRepresentation).write(to: second)
+        try png.write(to: last)
+
+        var settings = request(.chatgpt)
+        settings.files = [first, second, last]
+        let client = try Conversation(settings, workspace)
+        try client.feed(["id": 1])
+        try client.feed(["id": 2, "result": ["thread": ["id": "test"]]])
+        let parts = try XCTUnwrap(client.params["input"] as? [AgentJSON])
+        XCTAssertEqual(parts.compactMap { $0["type"] as? String }, ["text", "localImage", "image", "localImage"])
+        XCTAssertEqual(parts.compactMap { $0["path"] as? String }, [first.path, last.path])
+        XCTAssertEqual(parts.compactMap { $0["url"] as? String }.count, 1)
+
+        for provider in [LLMProvider.claude, .gemini] {
+            settings.provider = provider
+            let input = try AgentInput(settings)
+            XCTAssertEqual(input.images.count, 3)
+            XCTAssertTrue(input.localImages.isEmpty)
         }
     }
 

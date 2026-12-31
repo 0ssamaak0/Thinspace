@@ -37,9 +37,9 @@ final class AgentAttachmentTests: XCTestCase {
         }
     }
 
-    func testDocumentOverImageLimitIsReadInSectionsEvenWithTextOnlyModel() throws {
+    func testLargeDocumentIsReadInSectionsEvenWithTextOnlyModel() throws {
         let url = directory.appendingPathComponent("Long document.txt")
-        try Data(repeating: 65, count: AgentInput.maxImageBytes + 1).write(to: url)
+        try Data(repeating: 65, count: 21 * 1024 * 1024).write(to: url)
         var settings = request([url])
         settings.model = AgentModel(id: "text", name: "Text", supportsImages: false)
         let input = try AgentInput(settings)

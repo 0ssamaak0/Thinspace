@@ -141,7 +141,6 @@ final class NativeComposer {
 
     func addFiles(_ urls: [URL]) {
         error = nil
-        var imageBytes = files.filter(AgentInput.isImage).reduce(0) { $0 + ((try? $1.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) }
         for url in urls {
             guard url.isFileURL, url.host?.isEmpty != false || url.host == "localhost" else {
                 error = "Choose local files."
@@ -149,8 +148,8 @@ final class NativeComposer {
             }
             let file = url.standardizedFileURL
             guard !files.contains(file) else { continue }
-            guard let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
-                  values.isRegularFile == true, let size = values.fileSize else {
+            guard let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .isReadableKey]),
+                  values.isRegularFile == true, values.isReadable == true else {
                 error = "Choose individual files that Thinspace can read."
                 continue
             }
@@ -158,27 +157,24 @@ final class NativeComposer {
                 error = "Attach up to 12 files per message."
                 break
             }
-            if AgentInput.isImage(file) {
-                guard size <= AgentInput.maxImageBytes - imageBytes else {
-                    error = "Use up to 20 MB of images per message."
-                    continue
-                }
-                imageBytes += size
-            }
             files.append(file)
         }
         requestFocus()
     }
 
+    // Only raw pasteboard data needs a staging limit. File URLs remain paths.
+    nonisolated static let maxPasteBytes = 64 * 1024 * 1024
+
     func pasteImage(_ data: Data) {
-        guard !data.isEmpty, data.count <= AgentInput.maxImageBytes else { error = "This image is too large."; return }
+        guard data.count <= Self.maxPasteBytes else {
+            error = "This image is too large to paste. Use + or drag the original file."
+            return
+        }
         savePaste { try NativeArtifacts.saveImage(data, workspace: $0, chatID: chat.id) }
     }
 
     func pastePDF(_ data: Data) {
-        // A selection copied from Preview has bytes but no path. Bound the
-        // clipboard write only. File URLs go straight through addFiles.
-        guard data.count <= 64 * 1024 * 1024 else {
+        guard data.count <= Self.maxPasteBytes else {
             error = "This PDF is too large to paste. Use + to select the file."
             return
         }

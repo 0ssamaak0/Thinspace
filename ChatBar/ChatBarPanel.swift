@@ -119,6 +119,12 @@ final class ChatBarPanel: NSPanel, NSWindowDelegate {
         hostedContentView.layer?.cornerRadius = Constants.innerCornerRadius
         hostedContentView.layer?.cornerCurve = .continuous
         hostedContentView.layer?.masksToBounds = true
+        if session.composer != nil {
+            // WindowServer can pass drags through the glass before AppKit
+            // hit-tests the editor. Keep one alpha step under the native
+            // content, leaving the transparent window margin untouched.
+            hostedContentView.layer?.backgroundColor = NSColor.black.withAlphaComponent(1 / 255).cgColor
+        }
         self.hostedContentView = hostedContentView
         animationContainer.addSubview(hostedContentView)
         self.contentView = animationContainer

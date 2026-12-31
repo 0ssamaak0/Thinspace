@@ -11,8 +11,9 @@ enum AgentProtocol {
         "--tools", "WebSearch", "--strict-mcp-config", "--disable-slash-commands"
     ]
     static var codexInitialize: AgentJSON {
-        rpc(1, "initialize", ["clientInfo": ["name": "thinspace", "version": "2.0"],
-                              "capabilities": ["experimentalApi": false]])
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "2.0.1"
+        return rpc(1, "initialize", ["clientInfo": ["name": "thinspace", "version": version],
+                                     "capabilities": ["experimentalApi": false]])
     }
     static func rpc(_ id: Int, _ method: String, _ params: AgentJSON) -> AgentJSON {
         ["id": id, "jsonrpc": "2.0", "method": method, "params": params]
@@ -247,8 +248,12 @@ final class AgentTurn {
             }
             sessionID = key
             var content: [AgentJSON] = [["type": "text", "text": input.text]]
-            content += input.images.map { ["type": "image", "url": "data:\($0.mime);base64,\($0.base64)"] }
-            content += input.localImages.map { ["type": "localImage", "path": $0] }
+            content += input.imageParts.map { part -> AgentJSON in
+                switch part {
+                case .local(let path): ["type": "localImage", "path": path]
+                case .inline(let image): ["type": "image", "url": "data:\(image.mime);base64,\(image.base64)"]
+                }
+            }
             var params: AgentJSON = ["threadId": key, "input": content]
             if let effort = request.effort { params["effort"] = effort }
             if let model = request.model { params["model"] = model.id }

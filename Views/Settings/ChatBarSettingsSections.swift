@@ -61,7 +61,7 @@ struct ChatBarSettingsSections: View {
             Text("Screen Position and Size")
         } footer: {
             if coordinator.mode == .native {
-                Text("Drag beside the model picker to move the Chat Bar. Choose Last Position to keep it there the next time it opens.")
+                Text("Drag the model name or the space beside it to move the Chat Bar. Choose Last Position to keep it there the next time it opens.")
             } else {
                 Text("Place the Chat Bar along the bottom of the display or keep it where you left it.")
             }

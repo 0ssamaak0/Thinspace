@@ -54,8 +54,9 @@ to sign in, run the relevant command in Terminal and click **Check Again**.
 | Codex | `codex login` |
 
 Press ⌥Space to open the Chat Bar. In a new chat, the model and Temporary
-Chat controls sit above the message field. Drag the empty space beside
-them to move the bar or double-click it to open the main window. The first
+Chat controls sit above the message field. Drag the model name or the
+space beside it to move the bar. Click the model name to open the picker
+or double-click the empty space beside it to open the main window. The first
 message expands the bar to show the conversation and adds an expand
 button at the top right. Use that button or ⇧⌘Return to continue in
 the main window with the same draft and attachments.
@@ -76,10 +77,14 @@ memory while it’s running.
   sections of UTF-8 or UTF-16 files including Markdown, code, CSV and JSON.
   Ask about another page in a follow-up. If you move or change a file,
   attach it again.
+- Thinspace passes PNG, JPEG and WebP files to Codex by local path. For
+  other image formats, or when using Claude Code or Antigravity, it sends
+  a converted copy up to 2,048 pixels on the longest side. The combined
+  limit for these copies is 28 MiB after encoding. Original files stay unchanged.
 - Each message can include up to 12 files. **PDFs have no page limit.**
-  Images have a combined 20 MiB limit. For PDF data copied to the clipboard
-  over 64 MiB, use **+** or drag the original file. The text prompt has a
-  150,000-character limit. Models can impose lower limits or accept text only.
+  For image or PDF data over 64 MiB on the clipboard, use **+** or drag
+  the original file. The text prompt has a 150,000-character limit.
+  Models can impose lower limits or accept text only.
 - Return sends, Shift-Return starts a new line and Stop cancels a response.
   You can draft a follow-up while a reply is arriving.
 - Use the copy icon beside **You** or the assistant to copy a message.

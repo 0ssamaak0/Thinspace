@@ -18,20 +18,25 @@ private extension EnvironmentValues {
     @Entry var expandNativeChatBar: ChatBarExpansion? = nil
 }
 
-/// An invisible drag region that initiates window dragging on mouseDown
+/// The model row and heading can move the native panel without intercepting text selection.
 struct WindowDragView: NSViewRepresentable {
     @Environment(\.expandNativeChatBar) private var expand
+    var onClick: (() -> Void)? = nil
 
     func makeNSView(context: Context) -> WindowDragNSView {
         WindowDragNSView()
     }
 
     func updateNSView(_ nsView: WindowDragNSView, context: Context) {
-        nsView.onDoubleClick = expand?.perform
+        nsView.onClick = onClick
+        nsView.onDoubleClick = onClick == nil ? expand?.perform : nil
     }
 }
 
-class WindowDragNSView: NSView {
+final class WindowDragNSView: NSView {
+    private var grabPoint: NSPoint?
+    private var moved = false
+    var onClick: (() -> Void)?
     var onDoubleClick: (() -> Void)? {
         didSet {
             guard (oldValue == nil) != (onDoubleClick == nil) else { return }
@@ -66,17 +71,40 @@ class WindowDragNSView: NSView {
         NSCursor.arrow.set()
     }
 
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
     override func mouseDown(with event: NSEvent) {
+        grabPoint = nil
+        moved = false
         if event.clickCount == 2, let onDoubleClick {
             onDoubleClick()
-            return
+        } else if onClick != nil || onDoubleClick != nil {
+            grabPoint = event.locationInWindow
+        } else {
+            // Web mode has a dedicated strip above the website.
+            NSCursor.closedHand.set()
+            window?.performDrag(with: event)
         }
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let grabPoint, let window else { return }
+        let location = event.locationInWindow
+        guard moved || hypot(location.x - grabPoint.x, location.y - grabPoint.y) >= 3 else { return }
+        moved = true
         NSCursor.closedHand.set()
-        window?.performDrag(with: event)
+        // The window moves between events. Keep the original point under
+        // the cursor even when crossing displays with different origins.
+        let pointer = window.convertPoint(toScreen: location)
+        window.setFrameOrigin(NSPoint(x: pointer.x - grabPoint.x, y: pointer.y - grabPoint.y))
     }
 
     override func mouseUp(with event: NSEvent) {
         NSCursor.openHand.set()
+        defer { grabPoint = nil }
+        if grabPoint != nil, !moved, bounds.contains(convert(event.locationInWindow, from: nil)) {
+            onClick?()
+        }
     }
 }
 

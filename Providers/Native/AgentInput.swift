@@ -21,7 +21,7 @@ struct AgentImage: Sendable {
     }
 
     static func thumbnail(_ file: URL, maxSize: Int) throws -> CGImage {
-        guard let source = CGImageSourceCreateWithURL(file as CFURL, nil),
+        guard let source = CGImageSourceCreateWithURL(file as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
               let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
                 kCGImageSourceCreateThumbnailWithTransform: true,
@@ -37,13 +37,22 @@ struct AgentImage: Sendable {
 }
 
 struct AgentInput: Sendable {
+    enum ImagePart: Sendable {
+        case local(String)
+        case inline(AgentImage)
+    }
+
     var text = ""
-    var images: [AgentImage] = []
-    var localImages: [String] = []
+    private(set) var imageParts: [ImagePart] = []
+    var images: [AgentImage] {
+        imageParts.compactMap { if case .inline(let image) = $0 { image } else { nil } }
+    }
+    var localImages: [String] {
+        imageParts.compactMap { if case .local(let path) = $0 { path } else { nil } }
+    }
     var documents: [AgentDocument] = []
     var reader: AgentAttachmentTool?
     static let maxFiles = 12
-    static let maxImageBytes = 20 * 1024 * 1024
     static let maxText = 150_000
 
     static func isImage(_ url: URL) -> Bool {
@@ -90,11 +99,9 @@ struct AgentInput: Sendable {
             text += "\nDescribe the attached material."
         }
 
-        // Keep image order when a message mixes native and converted formats.
-        let useLocalImages = request.provider == .chatgpt && request.files.allSatisfy {
-            !Self.isImage($0) || ["png", "jpg", "jpeg", "webp"].contains($0.pathExtension.lowercased())
-        }
-        var imageBytes = 0, encodedBytes = 0
+        // Only inline data counts toward the request size. A converted
+        // image must not force adjacent Codex file paths to be encoded.
+        var encodedBytes = 0
         var names: [String] = []
         for url in request.files {
             let scope = url.startAccessingSecurityScopedResource()
@@ -107,20 +114,16 @@ struct AgentInput: Sendable {
             guard request.model?.supportsImages != false else {
                 throw AgentFailure("This model doesn’t support images. Choose a model with image input.")
             }
-            guard file.size <= Self.maxImageBytes - imageBytes else {
-                throw AgentFailure("Use up to 20 MB of images per message.")
-            }
-            imageBytes += file.size
             names.append(url.lastPathComponent)
-            if useLocalImages {
+            if request.provider == .chatgpt, ["png", "jpg", "jpeg", "webp"].contains(url.pathExtension.lowercased()) {
                 // Catch broken files while the draft can still be restored.
                 _ = try AgentImage.thumbnail(url, maxSize: 32)
-                localImages.append(file.path)
+                imageParts.append(.local(file.path))
             } else {
                 let image = try autoreleasepool { try AgentImage(file: url) }
                 encodedBytes += image.base64.utf8.count
                 guard encodedBytes <= 28 * 1024 * 1024 else { throw AgentFailure("Attach fewer or smaller images.") }
-                images.append(image)
+                imageParts.append(.inline(image))
             }
         }
 

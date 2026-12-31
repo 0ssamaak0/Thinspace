@@ -817,6 +817,107 @@ final class SplitComposerTests: XCTestCase {
         }
     }
 
+    func testChatBarMovesFromModelRowWithoutTriggeringItsButtons() async throws {
+        let (composer, _, _) = try fixture()
+        composer.activate()
+        try await wait { composer.info.availability == .ready }
+        composer.presented = true
+        composer.text = "Keep this draft"
+        let selection = NSRange(location: 5, length: 4)
+        composer.selection = selection
+        let session = ChatBarSession.native(composer)
+        var expansions = 0
+        let host = NSHostingView(rootView: ChatBarView(
+            session: session, onExpandToMain: { expansions += 1 }, onComposerLayout: { _ in }
+        ))
+        let panel = ChatBarPanel(contentView: host, session: session, onRequestDismiss: {})
+        defer { panel.close() }
+        panel.prepareForPresentation()
+        panel.center()
+        panel.makeKeyAndOrderFront(nil)
+        panel.layoutIfNeeded()
+        let editor = try XCTUnwrap(findEditor(in: host))
+        let field = editor.convert(editor.bounds, to: nil)
+        let rowOffset = (ChatBarLens.button + ChatBarLens.selectorHeight) / 2 + ChatBarLens.rowSpacing
+        let row = NSPoint(x: panel.frame.width / 2, y: field.midY + rowOffset)
+        let side = NSPoint(x: 32, y: row.y)
+        XCTAssertTrue(editor.presented)
+        let center = NSPoint(x: field.midX, y: field.midY)
+        let container = try XCTUnwrap(host.superview)
+        XCTAssertTrue(host.hitTest(container.convert(center, from: nil)) === editor)
+
+        func send(_ type: NSEvent.EventType, at point: NSPoint, clicks: Int = 1) throws {
+            let event = try XCTUnwrap(NSEvent.mouseEvent(
+                with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: panel.windowNumber, context: nil, eventNumber: 1, clickCount: clicks, pressure: 1
+            ))
+            NSApp.sendEvent(event)
+        }
+
+        for start in [row, side] {
+            let origin = panel.frame.origin
+            try send(.leftMouseDown, at: start)
+            for distance in [18.0, 40.0] {
+                // Keep the pointer in screen coordinates as the panel moves.
+                let screen = NSPoint(x: origin.x + start.x + distance, y: origin.y + start.y - distance)
+                try send(.leftMouseDragged, at: panel.convertPoint(fromScreen: screen))
+                XCTAssertEqual(panel.frame.origin, NSPoint(x: origin.x + distance, y: origin.y - distance))
+            }
+            try send(.leftMouseUp, at: start)
+            XCTAssertFalse(composer.pickerOpen)
+            XCTAssertFalse(composer.isTemporary)
+            XCTAssertEqual(composer.text, "Keep this draft")
+            XCTAssertEqual(editor.selectedRange(), selection)
+        }
+
+        for count in 1...2 {
+            try send(.leftMouseDown, at: side, clicks: count)
+            try send(.leftMouseUp, at: side, clicks: count)
+        }
+        XCTAssertEqual(expansions, 1)
+        try send(.leftMouseDown, at: row)
+        try send(.leftMouseDragged, at: NSPoint(x: row.x + 1, y: row.y))
+        try send(.leftMouseUp, at: row)
+        XCTAssertTrue(composer.pickerOpen)
+        composer.setPickerOpen(false)
+    }
+
+    func testFloatingChatBarReceivesFileDropsThroughGlass() async throws {
+        let (composer, _, directory) = try fixture()
+        composer.presented = true
+        let session = ChatBarSession.native(composer)
+        let host = NSHostingView(rootView: ChatBarView(
+            session: session, onExpandToMain: {}, onComposerLayout: { _ in }
+        ))
+        let panel = ChatBarPanel(contentView: host, session: session, onRequestDismiss: {})
+        defer { panel.close() }
+        panel.prepareForPresentation()
+        panel.center()
+        panel.orderFrontRegardless()
+        panel.layoutIfNeeded()
+
+        let editor = try XCTUnwrap(findEditor(in: host))
+        let field = editor.convert(editor.bounds, to: nil)
+        let point = panel.convertPoint(toScreen: NSPoint(x: field.midX, y: field.midY))
+        // NSView.hitTest alone can succeed when a transparent pixel lets
+        // the window underneath receive the entire drag session.
+        try await wait {
+            NSWindow.windowNumber(at: point, belowWindowWithWindowNumber: 0) == panel.windowNumber
+        }
+
+        let file = directory.appendingPathComponent("note.txt")
+        try Data("sample".utf8).write(to: file)
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        XCTAssertTrue(board.writeObjects([file as NSURL]))
+        let drag = FileDrag(board)
+        XCTAssertEqual(editor.draggingEntered(drag), .copy)
+        XCTAssertTrue(editor.prepareForDragOperation(drag))
+        XCTAssertTrue(editor.performDragOperation(drag))
+        XCTAssertEqual(composer.files, [file])
+        XCTAssertTrue(composer.text.isEmpty)
+    }
+
     func testDropsOverPaddingAcceptFilesAndPlainTextButIgnoreStaleResults() throws {
         let (composer, _, directory) = try fixture()
         let file = directory.appendingPathComponent("note.txt")
@@ -885,6 +986,30 @@ final class SplitComposerTests: XCTestCase {
         composer.toggleTemporary()
         XCTAssertFalse(FileManager.default.fileExists(atPath: temporary.path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: source.path))
+    }
+
+    func testLargeImageDropKeepsOriginalFileAndCanAlsoBePasted() throws {
+        let (composer, _, directory) = try fixture()
+        let file = directory.appendingPathComponent("Large image.png")
+        var data = try samplePNG()
+        // Pad after the PNG end marker so this exercises byte limits without
+        // encoding a multi-megapixel fixture on every test run.
+        data.append(Data(count: 21 * 1024 * 1024))
+        try data.write(to: file)
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        XCTAssertTrue(board.writeObjects([file as NSURL]))
+        XCTAssertTrue(SplitDropPart.insert(from: board, to: composer))
+        XCTAssertEqual(composer.files, [file])
+        XCTAssertNil(composer.error)
+
+        composer.pasteImage(data)
+        XCTAssertEqual(composer.files.count, 2)
+        XCTAssertNil(composer.error)
+        let pasted = try XCTUnwrap(composer.files.last)
+        XCTAssertNotEqual(pasted, file)
+        composer.removeFile(pasted)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
     }
 
     func testMixedDropKeepsFileAndImageOrderAndPreservesRejections() throws {

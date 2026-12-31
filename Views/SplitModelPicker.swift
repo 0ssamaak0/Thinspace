@@ -68,12 +68,27 @@ struct SplitModelPicker: View {
         }
     }
 
+    private func summaryButton<Label: View>(action: @escaping () -> Void, @ViewBuilder label: () -> Label) -> some View {
+        Button(action: action, label: label)
+            .disabled(composer.generating)
+            .overlay {
+                if !inline {
+                    // Keep the SwiftUI button for keyboard and VoiceOver.
+                    // The pointer can either click it or move the whole panel.
+                    WindowDragView {
+                        if composer.presented && !composer.generating { action() }
+                    }
+                    .accessibilityHidden(true)
+                }
+            }
+    }
+
     private var summary: some View {
         let modelName = composer.model?.name ?? composer.provider.nativeName
         let effort = composer.effort.map(AgentModel.title)
         let selection = effort.map { "\(modelName), \($0)" } ?? modelName
         return HStack(spacing: 0) {
-            Button {
+            summaryButton {
                 isOpen.wrappedValue.toggle()
             } label: {
                 ViewThatFits(in: .horizontal) {
@@ -95,10 +110,9 @@ struct SplitModelPicker: View {
             .accessibilityLabel("Model and thinking effort")
             .accessibilityValue(selection)
             .accessibilityIdentifier("ModelPickerButton")
-            .disabled(composer.generating)
 
             Divider().frame(height: 16)
-            Button(action: composer.toggleTemporary) {
+            summaryButton(action: composer.toggleTemporary) {
                 HStack(spacing: 5) {
                     Image(systemName: composer.isTemporary ? "eye.slash.fill" : "eye.slash")
                     if composer.isTemporary { Text("Temporary").fontWeight(.semibold) }
@@ -112,7 +126,6 @@ struct SplitModelPicker: View {
             }
             .padding(.horizontal, 4)
             .layoutPriority(1)
-            .disabled(composer.generating)
             .accessibilityLabel("Temporary Chat")
             .accessibilityValue(composer.isTemporary ? "On" : "Off")
             .accessibilityHint("Skips Thinspace history. The CLI and provider may keep data.")

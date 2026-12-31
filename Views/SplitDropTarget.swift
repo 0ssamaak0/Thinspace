@@ -142,7 +142,7 @@ enum SplitDropPart: Sendable {
             if [.png, .jpeg, .gif, .webP].contains(type) { return .image(bytes) }
             // Bound the conversion of a TIFF or HEIC representation just as
             // the native client bounds its image input.
-            guard bytes.count <= 64 * 1024 * 1024,
+            guard bytes.count <= NativeComposer.maxPasteBytes,
                   let source = CGImageSourceCreateWithData(bytes as CFData, nil),
                   let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
                     kCGImageSourceCreateThumbnailFromImageAlways: true,
