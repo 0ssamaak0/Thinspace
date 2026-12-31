@@ -1,8 +1,10 @@
 import Foundation
 
 enum ChatMode: String, CaseIterable {
-    case web, native
-    var title: String { self == .web ? "Web" : "Native" }
+    // Keep the stored identifiers stable across the 2.0 rename.
+    case native, web
+    var title: String { self == .native ? "Default view" : "Web [Legacy]" }
+    var switchTitle: String { "Switch to " + title }
     static let key = "chatInterface"
 }
 
@@ -63,6 +65,8 @@ struct ChatMessage: Identifiable, Codable, Equatable, Sendable {
     var text: String
     var attachments: [URL] = []
     var documents: [AgentDocument]?
+    /// Earlier generated files stay in the original conversation's directory after an edit.
+    var artifactChatID: UUID?
     var isError = false
 }
 
@@ -72,11 +76,15 @@ struct NativeChat: Identifiable, Codable, Equatable, Sendable {
     var updated = Date()
     var session: String?
     var messages: [ChatMessage] = []
+    var titleMessageID: UUID?
     var title: String {
-        guard let first = messages.first else { return "New Chat" }
-        let line = first.text.split(whereSeparator: \.isNewline).first.map(String.init) ??
-            first.attachments.first?.lastPathComponent ?? "New Chat"
-        return String(line.prefix(65))
+        let revised = titleMessageID.flatMap { id in messages.first { $0.id == id } }
+        guard let first = revised ?? messages.first else { return "New Chat" }
+        let content = first.text.drop(while: \.isNewline)
+        guard !content.isEmpty else {
+            return String((first.attachments.first?.lastPathComponent ?? "New Chat").prefix(65))
+        }
+        return String(content.prefix(65).prefix { !$0.isNewline })
     }
 }
 

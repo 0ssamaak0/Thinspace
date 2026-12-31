@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="innerWall" x1="0.57" y1="0" x2="0.7" y2="0.98">
+      <stop offset="0.0" stop-color="#051037"/>
+      <stop offset="0.22" stop-color="#181481"/>
+      <stop offset="0.4" stop-color="#4030E3"/>
+      <stop offset="0.64" stop-color="#378EFA"/>
+      <stop offset="0.84" stop-color="#324FCE"/>
+      <stop offset="1.0" stop-color="#100A38"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#innerWall)" fill-rule="evenodd" d="M 417.17 294.497 L 523.17 249.503 Q 672.17 186.256 672.17 320.256 L 672.17 532.256 Q 672.17 666.256 523.17 729.503 L 417.17 774.497 Q 268.17 837.744 268.17 703.744 L 268.17 491.744 Q 268.17 357.744 417.17 294.497 Z"/>
+</svg>

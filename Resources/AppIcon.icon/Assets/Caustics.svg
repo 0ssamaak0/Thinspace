@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="rim" gradientUnits="userSpaceOnUse" x1="0" y1="400" x2="0" y2="624">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.08"/>
+      <stop offset="0.14" stop-color="#FFFFFF" stop-opacity="0.91"/>
+      <stop offset="0.27" stop-color="#FFFFFF" stop-opacity="0.45"/>
+      <stop offset="0.5" stop-color="#171717" stop-opacity="0.13"/>
+      <stop offset="0.71" stop-color="#505050" stop-opacity="0.12"/>
+      <stop offset="0.94" stop-color="#FFFFFF" stop-opacity="0.76"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0.09"/>
+    </linearGradient>
+    <linearGradient id="lens" gradientUnits="userSpaceOnUse" x1="0" y1="400" x2="0" y2="624">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.15"/>
+      <stop offset="0.06" stop-color="#FFFFFF" stop-opacity="0.22"/>
+      <stop offset="0.13" stop-color="#FFFFFF" stop-opacity="0.09"/>
+      <stop offset="0.24" stop-color="#FFFFFF" stop-opacity="0.03"/>
+      <stop offset="0.52" stop-color="#FFFFFF" stop-opacity="0"/>
+      <stop offset="0.9" stop-color="#FFFFFF" stop-opacity="0.05"/>
+      <stop offset="0.97" stop-color="#FFFFFF" stop-opacity="0.16"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0.13"/>
+    </linearGradient>
+    <linearGradient id="bevel" gradientUnits="userSpaceOnUse" x1="0" y1="400" x2="0" y2="624">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.85"/>
+      <stop offset="0.12" stop-color="#FFFFFF" stop-opacity="0.46"/>
+      <stop offset="0.3" stop-color="#FFFFFF" stop-opacity="0.06"/>
+      <stop offset="0.55" stop-color="#FFFFFF" stop-opacity="0"/>
+      <stop offset="0.8" stop-color="#FFFFFF" stop-opacity="0.05"/>
+      <stop offset="0.91" stop-color="#FFFFFF" stop-opacity="0.26"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0.64"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#rim)" d="M290 403 C214 403 163 451 163 512 C163 573 214 621 290 621 C219 617 174 570 174 512 C174 454 218 407 290 403Z M734 403 C810 403 861 451 861 512 C861 573 810 621 734 621 C805 617 850 570 850 512 C850 454 806 407 734 403Z"/>
+  <path fill="url(#lens)" d="M373.32 400 C373.32 409 364.32 410 364.32 427 C364.32 446 368.82 462 368.82 512 C368.82 562 364.32 578 364.32 597 C364.32 614 373.32 615 373.32 624 H411.32 C411.32 615 420.32 614 420.32 597 C420.32 578 415.82 562 415.82 512 C415.82 462 420.32 446 420.32 427 C420.32 410 411.32 409 411.32 400 Z"/>
+  <path fill="url(#bevel)" d="M373.32 400 C373.32 409 364.32 412 364.32 431 C364.32 446 368 477 368.82 512 C371 479 368.32 460 368.32 431 C368.32 412 376.32 409 376.32 400Z M411.32 624 C411.32 615 420.32 612 420.32 593 C420.32 578 416.64 547 415.82 512 C413.64 545 416.32 564 416.32 593 C416.32 612 408.32 615 408.32 624Z"/>
+</svg>

@@ -52,19 +52,43 @@ struct AgentInput: Sendable {
     }
 
     init(_ request: AgentRequest) throws {
-        let history = request.temporary ? request.history.filter { !$0.isError }.suffix(20) : request.history[...]
-        if request.temporary && !history.isEmpty {
-            let recent = history.map {
-                "\($0.role.rawValue): \($0.text)"
-            }.joined(separator: "\n\n")
-            text = "Previous turns in this temporary chat:\n" + String(recent.suffix(50_000)) + "\n\nCurrent message:\n"
+        guard request.text.count <= Self.maxText else { throw AgentFailure("The message is too long. Send a shorter prompt.") }
+        guard request.files.count <= Self.maxFiles else { throw AgentFailure("Attach up to 12 files per message.") }
+
+        // agy's ACP prompt has no separate system message. Keep this guidance
+        // out of saved messages and the user's character budget.
+        if request.provider == .gemini {
+            text = "Thinspace reply format\n\(NativeWorkspace.replyFormat)\n\nConversation\n"
+        }
+        // A fork starts a fresh CLI session. Resumed sessions already have
+        // their transcript. Keep document grants independent of text replay.
+        let replay = request.temporary || request.session == nil
+        var recent: [ChatMessage] = []
+        if replay {
+            for message in request.history.reversed() where !message.isError {
+                recent.append(message)
+                if recent.count == 20 { break }
+            }
+            recent.reverse()
+        }
+        if !recent.isEmpty {
+            let chat = request.temporary ? "this temporary chat" : "this chat"
+            text += "Previous turns in \(chat):\n"
+            var remaining = 50_000
+            var turns: [String] = []
+            for message in recent.reversed() {
+                let label = "\(message.role.rawValue): "
+                guard remaining > label.count else { break }
+                let turn = label + message.text.suffix(remaining - label.count)
+                turns.append(turn)
+                remaining -= turn.count + 2
+            }
+            text += turns.reversed().joined(separator: "\n\n") + "\n\nCurrent message:\n"
         }
         text += request.text
-        if request.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if request.text.unicodeScalars.allSatisfy(CharacterSet.whitespacesAndNewlines.contains) {
             text += "\nDescribe the attached material."
         }
-        guard text.count <= Self.maxText else { throw AgentFailure("The message is too long. Send a shorter prompt.") }
-        guard request.files.count <= Self.maxFiles else { throw AgentFailure("Attach up to 12 files per message.") }
 
         // Keep image order when a message mixes native and converted formats.
         let useLocalImages = request.provider == .chatgpt && request.files.allSatisfy {
@@ -93,7 +117,7 @@ struct AgentInput: Sendable {
                 _ = try AgentImage.thumbnail(url, maxSize: 32)
                 localImages.append(file.path)
             } else {
-                let image = try AgentImage(file: url)
+                let image = try autoreleasepool { try AgentImage(file: url) }
                 encodedBytes += image.base64.utf8.count
                 guard encodedBytes <= 28 * 1024 * 1024 else { throw AgentFailure("Attach fewer or smaller images.") }
                 images.append(image)
@@ -107,6 +131,7 @@ struct AgentInput: Sendable {
         var previous: [String] = []
         // Prefer recent documents and bound path overhead in long conversations.
         var remaining = 32_768
+        let history = request.temporary ? recent[...] : request.history[...]
         for message in history.reversed() where message.role == .user && !message.isError {
             for file in message.documents ?? [] where grants[file.path] == nil && message.attachments.contains(file.url) {
                 let cost = file.path.utf8.count + 3
@@ -130,7 +155,6 @@ struct AgentInput: Sendable {
         }
         let paths = try JSONSerialization.data(withJSONObject: references, options: [.withoutEscapingSlashes, .sortedKeys])
         text += "\n" + String(decoding: paths, as: UTF8.self)
-        guard text.count <= Self.maxText else { throw AgentFailure("The message is too long. Send a shorter prompt.") }
         if !grants.isEmpty {
             reader = try AgentAttachmentTool(files: grants.values.sorted { $0.path < $1.path })
         }

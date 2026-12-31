@@ -117,6 +117,7 @@ struct AgentDocument: Codable, Equatable, Sendable {
         if let title = doc.documentAttributes?[PDFDocumentAttribute.titleAttribute] as? String {
             output += " Title: " + title.prefix(500)
         }
+        var remaining = Self.chunk - output.count
         for number in first...min(last, doc.pageCount) {
             guard let page = doc.page(at: number - 1) else { throw AgentFailure("Cannot open page \(number).") }
             let value = visual ? "" : (page.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -127,20 +128,25 @@ struct AgentDocument: Codable, Equatable, Sendable {
                 return [["type": "text", "text": output],
                         ["type": "image", "mimeType": image.mime, "data": image.base64]]
             }
-            output += "\n\nPage \(number)\n"
+            let header = "\n\nPage \(number)\n"
+            // Count only new characters. A trailing CR joins the header's first LF.
+            remaining -= header.count - (output.utf8.last == 13 ? 1 : 0)
+            output += header
             let start = number == first ? offset : 0
-            guard start <= value.count else { throw AgentFailure("Offset exceeds page length.") }
-            let remaining = Self.chunk - output.count
+            guard let index = value.index(value.startIndex, offsetBy: start, limitedBy: value.endIndex) else {
+                throw AgentFailure("Offset exceeds page length.")
+            }
             if remaining <= 0 {
                 output += "\n[Continue at page \(number).]"
                 break
             }
-            let part = value.dropFirst(start).prefix(remaining)
+            let part = value[index...].prefix(remaining)
             output += part
-            if part.count < value.count - start {
-                output += "\n[Continue at page \(number), offset \(start + part.count).]"
+            if part.endIndex != value.endIndex {
+                output += "\n[Continue at page \(number), offset \(start + remaining).]"
                 break
             }
+            remaining -= part.count
         }
         return [["type": "text", "text": output]]
     }

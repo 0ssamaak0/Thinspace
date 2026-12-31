@@ -67,7 +67,9 @@ final class AgentTurn {
     private var receivedDeltas = false
     private var receivedImages = Set<Data>()
     private var imageBytes = 0
-    private var finalAnswer = ""
+    private static let maxTextBytes = 4 * 1024 * 1024
+    // An oversized fallback can still be superseded by a valid final answer.
+    private var finalAnswer: String? = ""
     private var outputSize = 0
     private var currentMessage = ""
     private var attachmentCalls = Set<String>()
@@ -154,20 +156,22 @@ final class AgentTurn {
         case .gemini: try agy(id: id, result: result, method: method, params: params, send: send)
         case .claude: try claude(json)
         }
-        guard outputSize <= 4 * 1024 * 1024 else { throw AgentFailure("That response is too long to display.") }
         return completed
     }
 
-    private func delta(_ text: String?) {
+    private func delta(_ text: String?) throws {
         guard let text, !text.isEmpty else { return }
-        receivedDeltas = true
         outputSize += text.utf8.count
+        guard outputSize <= Self.maxTextBytes else { throw AgentFailure("That response is too long to display.") }
+        receivedDeltas = true
         emit(.delta(text))
     }
 
-    private func finish(_ replacement: String? = nil) throws {
-        if let replacement, !replacement.isEmpty {
-            outputSize = replacement.utf8.count
+    private func finish(_ result: String? = nil) throws {
+        guard let replacement = result ?? finalAnswer, replacement.utf8.count <= Self.maxTextBytes else {
+            throw AgentFailure("That response is too long to display.")
+        }
+        if !replacement.isEmpty {
             emit(.replace(replacement))
         } else if !receivedDeltas && receivedImages.isEmpty {
             throw AgentFailure("The provider returned an empty response. Try a different model or prompt.")
@@ -179,20 +183,30 @@ final class AgentTurn {
         completed = true
     }
 
+    private var remainingImageBytes: Int {
+        guard receivedImages.count < 12 else { return 0 }
+        return min(25 * 1024 * 1024, 50 * 1024 * 1024 - imageBytes)
+    }
+
     private func acceptImage(_ data: Data?) {
-        guard let data, !data.isEmpty, data.count <= 25 * 1024 * 1024,
-              receivedImages.count < 12, imageBytes + data.count <= 50 * 1024 * 1024,
+        guard let data, !data.isEmpty, data.count <= remainingImageBytes,
               let source = CGImageSourceCreateWithData(data as CFData, nil),
               CGImageSourceGetCount(source) > 0, receivedImages.insert(data).inserted else { return }
         imageBytes += data.count
         emit(.image(data))
     }
 
+    private func decodeImage(_ encoded: String) {
+        guard encoded.utf8.count <= ((remainingImageBytes + 2) / 3) * 4 else { return }
+        acceptImage(Data(base64Encoded: encoded))
+    }
+
     private func image(_ content: AgentJSON) {
+        guard remainingImageBytes > 0 else { return }
         let value = content["data"] as? String ?? content["result"] as? String
         if let value, !value.isEmpty {
             let encoded = value.hasPrefix("data:image/") ? String(value.split(separator: ",").last ?? "") : value
-            acceptImage(Data(base64Encoded: encoded))
+            decodeImage(encoded)
         } else if request.provider == .chatgpt, let path = content["savedPath"] as? String {
             // Only a structured generation event may report a CLI-owned file.
             let url = URL(fileURLWithPath: path).resolvingSymlinksInPath()
@@ -200,7 +214,7 @@ final class AgentTurn {
                 .appendingPathComponent(".codex/generated_images").resolvingSymlinksInPath().path
             guard workspace.contains(url) || url.path.hasPrefix(generated + "/"),
                   let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
-                  size <= 25 * 1024 * 1024 else { return }
+                  size <= remainingImageBytes else { return }
             acceptImage(try? Data(contentsOf: url))
         }
     }
@@ -246,10 +260,10 @@ final class AgentTurn {
             switch method {
             case "item/agentMessage/delta":
                 if let key = params["itemId"] as? String, key != currentMessage {
-                    if receivedDeltas { delta("\n\n") }
+                    if receivedDeltas { try delta("\n\n") }
                     currentMessage = key
                 }
-                delta(params["delta"] as? String)
+                try delta(params["delta"] as? String)
             case "item/started":
                 switch item["type"] as? String {
                 case "webSearch": emit(.activity("Searching the web…"))
@@ -261,8 +275,12 @@ final class AgentTurn {
                 }
             case "item/completed":
                 if item["type"] as? String == "agentMessage", let text = item["text"] as? String {
-                    if item["phase"] as? String == "final_answer" { finalAnswer = text }
-                    else if !receivedDeltas { finalAnswer += text }
+                    if item["phase"] as? String == "final_answer" {
+                        finalAnswer = text.utf8.count <= Self.maxTextBytes ? text : nil
+                    } else if !receivedDeltas, let size = finalAnswer?.utf8.count {
+                        if size + text.utf8.count <= Self.maxTextBytes { finalAnswer?.append(text) }
+                        else { finalAnswer = nil }
+                    }
                 }
                 if item["type"] as? String == "imageGeneration" { image(item) }
             case "turn/completed":
@@ -270,7 +288,7 @@ final class AgentTurn {
                 guard turn?["status"] as? String == "completed" else {
                     throw AgentFailure.reported(String(describing: turn?["error"]), provider: request.provider)
                 }
-                try finish(finalAnswer)
+                try finish()
             case "error" where params["willRetry"] as? Bool != true:
                 throw AgentFailure.reported(String(describing: params["error"]), provider: request.provider)
             default: break
@@ -315,7 +333,7 @@ final class AgentTurn {
             switch update["sessionUpdate"] as? String {
             case "agent_message_chunk":
                 guard let content = update["content"] as? AgentJSON else { return }
-                if content["type"] as? String == "text" { delta(content["text"] as? String) }
+                if content["type"] as? String == "text" { try delta(content["text"] as? String) }
                 else { agyMedia(content) }
             case "tool_call", "tool_call_update":
                 if update["kind"] as? String == "search" { emit(.activity("Searching…")) }
@@ -339,7 +357,7 @@ final class AgentTurn {
             guard let resource = content["resource"] as? AgentJSON,
                   let mime = resource["mimeType"] as? String, mime.hasPrefix("image/"),
                   let blob = resource["blob"] as? String else { return }
-            acceptImage(Data(base64Encoded: blob))
+            decodeImage(blob)
         default: break
         }
     }
@@ -357,7 +375,7 @@ final class AgentTurn {
         case "stream_event":
             guard let event = json["event"] as? AgentJSON else { return }
             if let part = event["delta"] as? AgentJSON, part["type"] as? String == "text_delta" {
-                delta(part["text"] as? String)
+                try delta(part["text"] as? String)
             } else if let part = event["content_block"] as? AgentJSON, part["name"] as? String == "WebSearch" {
                 emit(.activity("Searching the web…"))
             } else if let part = event["content_block"] as? AgentJSON,
@@ -368,14 +386,16 @@ final class AgentTurn {
             guard let message = json["message"] as? AgentJSON, let blocks = message["content"] as? [AgentJSON] else { return }
             for block in blocks {
                 if block["type"] as? String == "image", let source = block["source"] as? AgentJSON { image(source) }
-                if block["type"] as? String == "text", let text = block["text"] as? String { finalAnswer = text }
+                if block["type"] as? String == "text", let text = block["text"] as? String {
+                    finalAnswer = text.utf8.count <= Self.maxTextBytes ? text : nil
+                }
             }
         case "result":
             let answer = json["result"] as? String
             if json["is_error"] as? Bool == true || json["subtype"] as? String != "success" {
                 throw AgentFailure.reported(answer ?? "", provider: request.provider)
             }
-            try finish(answer ?? finalAnswer)
+            try finish(answer)
         default: break
         }
     }

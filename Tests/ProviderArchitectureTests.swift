@@ -7,6 +7,7 @@ import Foundation
 import AppKit
 import JavaScriptCore
 import KeyboardShortcuts
+import SwiftUI
 import WebKit
 import XCTest
 @testable import Thinspace
@@ -98,6 +99,15 @@ final class LLMProviderTests: XCTestCase {
         XCTAssertEqual(LLMProvider.defaultsKey, "activeLLMProvider")
     }
 
+    @MainActor
+    func testSettingsProviderNamesFollowTheActiveMode() {
+        let providers: [LLMProvider] = [.claude, .gemini, .chatgpt]
+        XCTAssertEqual(providers.map { ChatMode.native.settingsProviderName($0) },
+                       ["Claude", "Antigravity", "ChatGPT"])
+        XCTAssertEqual(providers.map { ChatMode.web.settingsProviderName($0) },
+                       ["Claude", "Gemini", "ChatGPT"])
+    }
+
     func testChatBarInitialShortcutIsOptionSpace() {
         XCTAssertEqual(
             KeyboardShortcuts.Name.bringToFront.initialShortcut,
@@ -172,6 +182,124 @@ final class LLMProviderTests: XCTestCase {
 }
 
 final class ChatBarPresentationTests: XCTestCase {
+    private func panelDefaults() throws -> UserDefaults {
+        let suite = "Thinspace.Tests.Panel.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        addTeardownBlock { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+        return defaults
+    }
+
+    @MainActor
+    func testNativeAndWebRestoreIndependentPanelSizes() throws {
+        let defaults = try panelDefaults()
+        XCTAssertEqual(ChatBarPanel.storedContentSize(native: true, defaults: defaults).width, 488)
+        XCTAssertEqual(ChatBarPanel.storedContentSize(native: false, defaults: defaults).width, 620)
+
+        defaults.set(760, forKey: UserDefaultsKeys.panelWidth.rawValue)
+        defaults.set(410, forKey: UserDefaultsKeys.panelHeight.rawValue)
+        XCTAssertEqual(
+            ChatBarPanel.storedContentSize(native: true, defaults: defaults),
+            NSSize(width: 488, height: ChatBarPanel.Constants.defaultHeight)
+        )
+
+        defaults.set(400, forKey: UserDefaultsKeys.nativePanelWidth.rawValue)
+        XCTAssertEqual(ChatBarPanel.storedContentSize(native: true, defaults: defaults).width, 400)
+        XCTAssertEqual(
+            ChatBarPanel.storedContentSize(native: false, defaults: defaults),
+            NSSize(width: 760, height: 410)
+        )
+    }
+
+    @MainActor
+    func testStoredPanelWidthsClampToBoundsAndRecoverFromInvalidValues() throws {
+        let defaults = try panelDefaults()
+        for native in [true, false] {
+            let key = (native ? UserDefaultsKeys.nativePanelWidth : .panelWidth).rawValue
+            defaults.set(100, forKey: key)
+            XCTAssertEqual(ChatBarPanel.storedContentSize(native: native, defaults: defaults).width,
+                           native ? 384 : 440, key)
+            defaults.set(1200, forKey: key)
+            XCTAssertEqual(ChatBarPanel.storedContentSize(native: native, defaults: defaults).width,
+                           900, key)
+            for invalid in [0, -1, Double.nan, Double.infinity] {
+                defaults.set(invalid, forKey: key)
+                XCTAssertEqual(ChatBarPanel.storedContentSize(native: native, defaults: defaults).width,
+                               native ? 488 : 620, "\(key) = \(invalid)")
+            }
+        }
+    }
+
+    @MainActor
+    func testSettingsWidthKeepsTheChosenAnchorAndTranscriptHeight() {
+        let start = NSRect(x: 200, y: 125, width: 508, height: 527)
+        for position in PanelPosition.allCases {
+            let frame = ChatBarPanel.frameForWidth(646, from: start, position: position, visible: nil)
+            XCTAssertEqual(frame.width, 666)
+            XCTAssertEqual(frame.height, start.height)
+            XCTAssertEqual(frame.minY, start.minY)
+            switch position {
+            case .bottomLeft, .rememberLast: XCTAssertEqual(frame.minX, start.minX)
+            case .bottomCenter: XCTAssertEqual(frame.midX, start.midX)
+            case .bottomRight: XCTAssertEqual(frame.maxX, start.maxX)
+            }
+
+            // A secondary display may have negative global coordinates.
+            let screen = NSRect(x: -1250, y: 0, width: 1250, height: 850)
+            for x in [-1249.0, -510.0] {
+                let edge = NSRect(x: x, y: start.minY, width: start.width, height: start.height)
+                let resized = ChatBarPanel.frameForWidth(900, from: edge, position: position, visible: screen)
+                XCTAssertTrue(screen.contains(resized))
+                XCTAssertEqual(resized.height, start.height)
+            }
+        }
+    }
+
+    func testNativeGlassKeepsItsProviderTintsDistinctFromPrivateChat() {
+        let colors: [LLMProvider: NSColor] = [.chatgpt: .white, .gemini: .systemBlue, .claude: .systemOrange]
+        for (provider, color) in colors {
+            let tint = ChatBarPanel.Constants.normalChatTintColor(for: provider, native: true)
+            XCTAssertEqual(tint, color.withAlphaComponent(tint.alphaComponent), provider.displayName)
+            XCTAssertGreaterThanOrEqual(tint.alphaComponent, 0.30, provider.displayName)
+            XCTAssertLessThan(tint.alphaComponent, ChatBarPanel.Constants.privateChatTintColor.alphaComponent)
+        }
+    }
+
+    @MainActor
+    func testPrivateChatTintAndComposerFollowAppearanceChanges() throws {
+        let tint = ChatBarPanel.Constants.privateChatTintColor
+        let appearances: [(NSAppearance.Name, ColorScheme)] = [
+            (.aqua, .light), (.darkAqua, .dark),
+            (.accessibilityHighContrastAqua, .light), (.accessibilityHighContrastDarkAqua, .dark),
+            (.vibrantLight, .light), (.vibrantDark, .dark)
+        ]
+        for (name, scheme) in appearances {
+            let appearance = try XCTUnwrap(NSAppearance(named: name))
+            appearance.performAsCurrentDrawingAppearance {
+                let expected: CGFloat = scheme == .dark ? 1 : 0
+                let rgb = tint.usingColorSpace(.sRGB)
+                XCTAssertEqual(rgb?.redComponent, expected, name.rawValue)
+                XCTAssertEqual(rgb?.greenComponent, expected, name.rawValue)
+                XCTAssertEqual(rgb?.blueComponent, expected, name.rawValue)
+                XCTAssertEqual(rgb?.alphaComponent, 0.50, name.rawValue)
+            }
+            var environment = EnvironmentValues()
+            environment.colorScheme = scheme
+            let accent: Float = scheme == .dark ? 1 : 0
+            let style = PrivateChatStyle.Composer(window: scheme, opaque: false)
+            let opaque = PrivateChatStyle.Composer(window: scheme, opaque: true)
+            XCTAssertEqual(style.colorScheme, scheme == .dark ? .light : .dark)
+            XCTAssertEqual(style.backing.resolve(in: environment).opacity, 0.94, accuracy: 0.001)
+            XCTAssertEqual(opaque.backing, style.surface)
+            for (color, expected) in [(PrivateChatStyle.accent, accent), (style.surface, accent), (style.ink, 1 - accent)] {
+                let resolved = color.resolve(in: environment)
+                XCTAssertEqual(resolved.red, expected, accuracy: 0.001)
+                XCTAssertEqual(resolved.green, expected, accuracy: 0.001)
+                XCTAssertEqual(resolved.blue, expected, accuracy: 0.001)
+                XCTAssertEqual(resolved.opacity, 1)
+            }
+        }
+    }
+
     @MainActor
     func testHidingMainWindowDoesNotTerminateChatBarApp() {
         XCTAssertFalse(
@@ -202,7 +330,7 @@ final class ChatBarPresentationTests: XCTestCase {
         let expectedNormalTints: [LLMProvider: NSColor] = [
             .gemini: NSColor.systemBlue.withAlphaComponent(0.10),
             .claude: NSColor.systemOrange.withAlphaComponent(0.10),
-            .chatgpt: NSColor.systemTeal.withAlphaComponent(0.10)
+            .chatgpt: NSColor.white.withAlphaComponent(0.10)
         ]
         for (provider, expectedColor) in expectedNormalTints {
             let tint = ChatBarPanel.Constants.normalChatTintColor(for: provider)

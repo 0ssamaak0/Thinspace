@@ -26,7 +26,11 @@ final class AppCoordinator {
     @ObservationIgnored private var providerSwitchTask: Task<Void, Never>?
     @ObservationIgnored private weak var providerSwitchSheet: NSWindow?
     private(set) var isConfirmingProviderSwitch = false
-    private var mainToolbarDelegate: MainToolbarDelegate?
+    @ObservationIgnored private var mainToolbarDelegate: MainToolbarDelegate?
+    @ObservationIgnored private weak var toolbarWindow: NSWindow?
+    // AppKit synchronizes equal identifiers across windows and only autosaves
+    // to the standard suite. Isolate coordinators using another defaults suite.
+    private let toolbarNamespace: String
     @ObservationIgnored
     private var findBar: FindBarController?
     @ObservationIgnored
@@ -36,7 +40,7 @@ final class AppCoordinator {
     nonisolated(unsafe) private var openMainWindowObserver: NSObjectProtocol?
     /// Runs against the main window the moment its root view attaches, so a
     /// newly created window can be placed without polling for its arrival.
-    private var pendingWindowAttachAction: ((NSWindow) -> Void)?
+    @ObservationIgnored private var pendingWindowAttachAction: ((NSWindow) -> Void)?
 
     // A native-only launch should not allocate a browser, install website
     // scripts or open a persistent site data store.
@@ -53,16 +57,19 @@ final class AppCoordinator {
     }
 
     let native: NativeComposer
+    private(set) var replyActivity: NativeReplyActivity?
+    @ObservationIgnored private var replyFocusObservers: [NotificationCenter.ObservationToken] = []
     private(set) var mode: ChatMode?
     var showingSetup = false
+    var showingWelcome = false
     private let defaults: UserDefaults
     var isNative: Bool { mode == .native }
     var isPrivate: Bool { isNative ? native.isTemporary : mode == .web && webViewModel.isInPrivateChat }
     var privateChatTitle: String {
-        let title = isNative ? "Temporary Chat" : "Private Chat"
-        return isPrivate ? "Exit " + title : title
+        if isNative { return native.isTemporary ? "Exit Temporary Chat" : "Temporary Chat" }
+        return isPrivate ? "Exit Private Chat" : "Private Chat"
     }
-    var interfaceLocked: Bool { isConfirmingProviderSwitch || (isNative && native.generating) }
+    var interfaceLocked: Bool { showingWelcome || isConfirmingProviderSwitch || (isNative && native.generating) }
 
     /// Assigned from both MainWindowView and MenuBarView onAppear; last writer
     /// wins deliberately, since each captures `openWindow` from its own scene.
@@ -87,9 +94,16 @@ final class AppCoordinator {
 
     init(defaults: UserDefaults = .standard, native: NativeComposer? = nil) {
         self.defaults = defaults
+        toolbarNamespace = defaults === UserDefaults.standard ? "" : UUID().uuidString + "."
         let savedMode = defaults.string(forKey: ChatMode.key).flatMap(ChatMode.init(rawValue:))
         mode = savedMode
         self.native = native ?? NativeComposer(defaults: defaults)
+        // Opening a conversation from history can also change the native provider.
+        self.native.onProviderChange = { [weak self] in
+            guard let self, self.isNative else { return }
+            self.rebuildMainToolbar()
+            self.chatBar?.providerDidSwitch()
+        }
         if savedMode == .web { _ = webViewModel }
         if savedMode == .native { self.native.activate() }
         openMainWindowObserver = NotificationCenter.default.addObserver(
@@ -107,6 +121,117 @@ final class AppCoordinator {
         if let openMainWindowObserver {
             NotificationCenter.default.removeObserver(openMainWindowObserver)
         }
+    }
+
+    // MARK: - What's new
+
+    var needsWelcome: Bool { !defaults.bool(forKey: UserDefaultsKeys.hasSeenWelcome20.rawValue) }
+
+    func presentWelcomeIfNeeded() {
+        guard needsWelcome, !showingSetup, !interfaceLocked, !native.presented else { return }
+        showingWelcome = true
+    }
+
+    func welcomeDidAppear() {
+        defaults.set(true, forKey: UserDefaultsKeys.hasSeenWelcome20.rawValue)
+    }
+
+    var canShowWhatsNew: Bool { !showingSetup && !showingWelcome && !isConfirmingProviderSwitch }
+
+    func showWhatsNew() {
+        guard canShowWhatsNew else { return }
+        openMainWindow { [weak self] window in
+            guard window.attachedSheet == nil else { return }
+            self?.showingWelcome = true
+        }
+    }
+
+    // MARK: - Reply status
+
+    private var allowsReplyActivity: Bool {
+        mode?.usesLiveActivities == true &&
+        defaults.object(forKey: UserDefaultsKeys.nativeLiveActivities.rawValue) as? Bool != false
+    }
+
+    func testReplyActivity() {
+        guard allowsReplyActivity, !native.generating else { return }
+        updateReplyVisibility()
+        replyActivity?.test(provider: native.provider, chatID: native.chat.id)
+    }
+
+    func attachReplyActivity(_ activity: NativeReplyActivity) {
+        replyActivity?.dismiss()
+        replyActivity = activity
+        native.onDiscardChat = { [weak activity] id in
+            if activity?.turn?.chatID == id { activity?.dismiss() }
+        }
+        native.onReplyActivity = { [weak self] event in
+            guard let self else { return }
+            guard self.allowsReplyActivity else { self.replyActivity?.dismiss(); return }
+            if event.phase == .loading { self.updateReplyVisibility() }
+            self.replyActivity?.receive(event)
+        }
+        observeReplyFocus()
+    }
+
+    // The nonactivating Chat Bar can be the only visible chat while another
+    // app owns the menu bar. Conversely, minimizing the last window can leave
+    // Thinspace active with no chat on screen.
+    private func updateReplyVisibility(leaving window: NSWindow? = nil, resigning: Bool = false) {
+        guard let replyActivity else { return }
+        func visible(_ candidate: NSWindow?) -> Bool {
+            guard let candidate, candidate !== window else { return false }
+            return candidate.isVisible && !candidate.isMiniaturized
+        }
+        let panelOpen = chatBar?.shouldDismissOnToggle == true && visible(chatBar)
+        let focused = !resigning && NSApp.isActive && (visible(toolbarWindow) ||
+            (NSApp.keyWindow !== chatBar && visible(NSApp.keyWindow)))
+        replyActivity.setChatVisible(!NSApp.isHidden && (panelOpen || focused))
+    }
+
+    private func observeReplyFocus() {
+        guard replyFocusObservers.isEmpty else { return }
+        let center = NotificationCenter.default
+        // Request during the transition. Once the last window has disappeared
+        // ActivityKit can reject a new request with a visibility error.
+        replyFocusObservers = [
+            center.addObserver(of: NSApplication.self, for: .willResignActive) { [weak self] _ in
+                self?.updateReplyVisibility(resigning: true)
+            },
+            center.addObserver(of: NSApplication.self, for: .willHide) { [weak self] _ in
+                self?.replyActivity?.setChatVisible(false)
+            },
+            center.addObserver(of: NSApplication.self, for: .didBecomeActive) { [weak self] _ in
+                self?.updateReplyVisibility()
+            },
+            center.addObserver(of: NSApplication.self, for: .didUnhide) { [weak self] _ in
+                self?.updateReplyVisibility()
+            },
+            center.addObserver(of: NSWindow.self, for: .willMiniaturize) { [weak self] message in
+                self?.updateReplyVisibility(leaving: message.window)
+            },
+            center.addObserver(of: NSWindow.self, for: .willClose) { [weak self] message in
+                self?.updateReplyVisibility(leaving: message.window)
+            },
+            center.addObserver(of: NSWindow.self, for: .didDeminiaturize) { [weak self] _ in
+                self?.updateReplyVisibility()
+            },
+            center.addObserver(of: NSWindow.self, for: .didBecomeKey) { [weak self] _ in
+                self?.updateReplyVisibility()
+            }
+        ]
+    }
+
+    func openReply(_ url: URL) {
+        guard isNative, let id = replyActivity?.chatID(for: url) else { return }
+        showingWelcome = false
+        if native.chat.id != id {
+            guard !native.isTemporary, !native.generating,
+                  let saved = native.conversations.first(where: { $0.id == id }) else { return }
+            native.open(saved)
+        }
+        if replyActivity?.current?.phase != .loading { replyActivity?.dismiss() }
+        openMainWindow()
     }
 
     // MARK: - Provider
@@ -132,6 +257,11 @@ final class AppCoordinator {
         }
         mode = next
         defaults.set(next.rawValue, forKey: ChatMode.key)
+        if !next.usesLiveActivities { replyActivity?.dismiss() }
+        if defaults === UserDefaults.standard {
+            let hideDock = !next.usesLiveActivities && defaults.bool(forKey: UserDefaultsKeys.hideDockIcon.rawValue)
+            NSApp.setActivationPolicy(hideDock ? .accessory : .regular)
+        }
         if next == .web {
             webViewModel.setWebModeActive(true)
         } else {
@@ -153,8 +283,6 @@ final class AppCoordinator {
         if isNative {
             guard native.provider != provider else { return }
             native.switchProvider(provider)
-            rebuildMainToolbar()
-            chatBar?.providerDidSwitch()
             return
         }
         providerSwitchTask?.cancel()
@@ -274,10 +402,19 @@ final class AppCoordinator {
             if !native.isTemporary {
                 if chatBar?.shouldDismissOnToggle == true { openMainWindow() }
                 native.showingHistory.toggle()
+                if !native.showingHistory { native.requestFocus() }
             }
         } else if mode == .web { webViewModel.toggleSidebar() }
     }
     func openProviderSettings() { webViewModel.openProviderSettings() }
+
+    func searchNativeChats() {
+        guard isNative, !native.isTemporary, !showingSetup else { return }
+        native.setPickerOpen(false)
+        native.showingHistory = true
+        native.focusHistorySearch = true
+        if chatBar?.shouldDismissOnToggle == true { openMainWindow() }
+    }
 
     // MARK: - Find in Page
 
@@ -349,20 +486,26 @@ final class AppCoordinator {
     /// provider gets its own autosaved customization layout.
     func attachMainToolbar(to window: NSWindow) {
         Self.attachedMainWindow = window
+        toolbarWindow = window
         let onReady = pendingWindowAttachAction
         pendingWindowAttachAction = nil
         defer { onReady?(window) }
 
+        // SwiftUI can reattach the same window and toolbar after changing scenes.
+        // Keep the title for the Window menu and VoiceOver, hidden in the titlebar.
+        if window.titleVisibility != .hidden { window.titleVisibility = .hidden }
+        if !window.titlebarAppearsTransparent { window.titlebarAppearsTransparent = true }
         guard mode != nil else {
             window.toolbar = nil
-            window.titleVisibility = .hidden
-            window.titlebarAppearsTransparent = true
+            mainToolbarDelegate = nil
             return
         }
-        let expectedIdentifier = isNative
+        let layout = isNative
             ? NSToolbar.Identifier("Thinspace.Native." + activeProvider.rawValue)
             : MainToolbarDelegate.toolbarIdentifier(for: activeProvider)
-        guard window.toolbar?.identifier != expectedIdentifier else { return }
+        let expectedIdentifier = toolbarNamespace + layout
+        if let toolbar = window.toolbar, toolbar.identifier == expectedIdentifier,
+           let mainToolbarDelegate, toolbar.delegate === mainToolbarDelegate { return }
 
         let delegate = MainToolbarDelegate(
             coordinator: self,
@@ -373,9 +516,10 @@ final class AppCoordinator {
         toolbar.delegate = delegate
         toolbar.displayMode = .iconOnly
         toolbar.allowsUserCustomization = true
-        toolbar.autosavesConfiguration = true
+        toolbar.autosavesConfiguration = toolbarNamespace.isEmpty
         window.toolbar = toolbar
         window.toolbarStyle = .unified
+        delegate.positionSidebar(in: toolbar)
 
         // A transparent, full-size-content titlebar is what gives the toolbar
         // its Liquid Glass treatment: the material needs the window surface
@@ -385,8 +529,6 @@ final class AppCoordinator {
         // The web content is kept out from under it by the safe area in
         // MainWindowView, not by shrinking the titlebar — provider pages put
         // their own controls at the top and those collided with the toolbar.
-        window.titlebarAppearsTransparent = true
-        window.titleVisibility = .visible
         window.titlebarSeparatorStyle = .none
         window.styleMask.insert(.fullSizeContentView)
 
@@ -394,15 +536,32 @@ final class AppCoordinator {
     }
 
     private func rebuildMainToolbar() {
-        guard let window = Self.mainWindow() else { return }
+        guard let window = toolbarWindow else { return }
         attachMainToolbar(to: window)
     }
 
     // MARK: - Zoom
 
-    func zoomIn() { webViewModel.zoomIn() }
-    func zoomOut() { webViewModel.zoomOut() }
-    func resetZoom() { webViewModel.resetZoom() }
+    func zoomIn() { zoom(.larger) { $0.zoomIn() } }
+    func zoomOut() { zoom(.smaller) { $0.zoomOut() } }
+    func resetZoom() { zoom(.reset) { $0.resetZoom() } }
+
+    private func zoom(_ adjustment: NativeTextSize.Adjustment, web: (WebViewModel) -> Void) {
+        switch mode {
+        case .native: NativeTextSize.adjust(adjustment, in: defaults)
+        case .web: web(webViewModel)
+        case nil: break
+        }
+    }
+
+    func handleNativeZoom(_ event: NSEvent) -> Bool {
+        guard isNative, let adjustment = NativeTextSize.shortcut(event),
+              let window = event.window, window === Self.attachedMainWindow || window === chatBar,
+              window.attachedSheet == nil else { return false }
+        NativeTextSize.adjust(adjustment, in: defaults)
+        return true
+    }
+
     /// Settings write path. Deliberately does not resume a suspended session;
     /// the persisted value is applied when the web view is rebuilt.
     func setPageZoom(_ zoom: Double) { webViewModel.setZoom(zoom) }
@@ -427,6 +586,7 @@ final class AppCoordinator {
 
     func showChatBar() {
         guard mode != nil, !showingSetup else { openMainWindow(); return }
+        showingWelcome = false
         InteractionMetrics.shared.beginSummon()
         if isNative { native.setPickerOpen(false) } else { webViewModel.resumeIfSuspended() }
         closeMainWindow()
@@ -440,6 +600,7 @@ final class AppCoordinator {
 
         let bar = prepareChatBar()
         bar.presentAnimated()
+        updateReplyVisibility()
         bar.focusComposer()
 
         // Requested only after the composer focus is queued, which is itself
@@ -501,11 +662,21 @@ final class AppCoordinator {
         chatBar?.positionForPresentation(force: true)
     }
 
+    func setChatBarWidth(_ width: CGFloat) {
+        guard let mode else { return }
+        let native = mode == .native
+        let key = (native ? UserDefaultsKeys.nativePanelWidth : .panelWidth).rawValue
+        let target = ChatBarPanel.boundedWidth(width.rounded(), native: native)
+        if defaults.double(forKey: key) != target { defaults.set(target, forKey: key) }
+        chatBar?.applyContentWidth(target)
+    }
+
     func hideChatBar() {
         endChatBarSummon()
         if let chatBar {
             cancelProviderSwitchSheet(in: chatBar)
             chatBar.dismissAnimated()
+            updateReplyVisibility()
         }
     }
 
@@ -570,12 +741,12 @@ final class AppCoordinator {
             cancelProviderSwitchSheet(in: chatBar)
             chatBar.dismissImmediately()
         }
-        if isNative { native.requestFocus() }
+        if isNative && !native.focusHistorySearch { native.requestFocus() }
 
         let hideDockIcon = UserDefaults.standard.bool(
             forKey: UserDefaultsKeys.hideDockIcon.rawValue
         )
-        if !hideDockIcon {
+        if !hideDockIcon || mode?.usesLiveActivities == true {
             NSApp.setActivationPolicy(.regular)
         }
 
@@ -588,6 +759,7 @@ final class AppCoordinator {
             }
             window.makeKeyAndOrderFront(nil)
             whenReady?(window)
+            window.level = alwaysOnTop ? .floating : .normal
         } else if let openWindowAction {
             if targetScreen != nil || whenReady != nil {
                 let priorAction = pendingWindowAttachAction
@@ -604,17 +776,18 @@ final class AppCoordinator {
                 }
             }
             openWindowAction(Constants.mainWindowIdentifier)
+            applyAlwaysOnTop()
         }
 
-        applyAlwaysOnTop()
         NSApp.activate(ignoringOtherApps: true)
     }
 
     static func mainWindow() -> NSWindow? {
-        if let attachedMainWindow, NSApp.windows.contains(where: { $0 === attachedMainWindow }) {
+        let windows = NSApp.windows
+        if let attachedMainWindow, windows.contains(where: { $0 === attachedMainWindow }) {
             return attachedMainWindow
         }
-        return NSApp.windows.first {
+        return windows.first {
             ($0.identifier?.rawValue == Constants.mainWindowIdentifier ||
              $0.title == Constants.mainWindowTitle) && !($0 is NSPanel)
         }
@@ -674,12 +847,13 @@ extension NSToolbarItem.Identifier {
 /// created when the provider changes so unsupported items never leak between
 /// provider layouts.
 @MainActor
-final class MainToolbarDelegate: NSObject, NSToolbarDelegate, NSToolbarItemValidation, NSPopoverDelegate {
+final class MainToolbarDelegate: NSObject, NSToolbarDelegate, NSToolbarItemValidation, NSMenuItemValidation, NSPopoverDelegate {
     private weak var coordinator: AppCoordinator?
     private let provider: LLMProvider
     private let capabilities: ProviderCapabilities
     private let nativeMode: Bool
     private var lastPinnedState: Bool?
+    private var sidebarLabel: String { nativeMode ? "Toggle Chat History" : "Toggle Sidebar" }
 
     /// Keeps the pre-rename prefix: it is the autosave key for each
     /// provider's customized layout.
@@ -703,12 +877,26 @@ final class MainToolbarDelegate: NSObject, NSToolbarDelegate, NSToolbarItemValid
         _ toolbar: NSToolbar
     ) -> [NSToolbarItem.Identifier] {
         if nativeMode { return [.aiSidebar, .aiProvider, .flexibleSpace, .aiNewChat, .aiChatBar, .aiMore] }
-        var identifiers: [NSToolbarItem.Identifier] = [.aiBack, .aiProvider, .flexibleSpace]
+        var identifiers: [NSToolbarItem.Identifier] = capabilities.contains(.sidebar) ? [.aiSidebar] : []
+        identifiers.append(contentsOf: [.aiBack, .aiProvider, .flexibleSpace])
         if capabilities.contains(.newChat) {
             identifiers.append(.aiNewChat)
         }
         identifiers.append(contentsOf: [.aiSearch, .aiDownloads, .aiMore])
         return identifiers
+    }
+
+    // AppKit restores the saved items when the toolbar attaches. Preserve the
+    // user's ordering and spacers, including layouts saved before Web had a toggle.
+    func positionSidebar(in toolbar: NSToolbar) {
+        guard capabilities.contains(.sidebar) else { return }
+        let current = toolbar.itemIdentifiers
+        if current.first == .aiSidebar, !current.dropFirst().contains(.aiSidebar) { return }
+        toolbar.itemIdentifiers = [.aiSidebar] + current.filter { $0 != .aiSidebar }
+    }
+
+    func toolbarImmovableItemIdentifiers(_ toolbar: NSToolbar) -> Set<NSToolbarItem.Identifier> {
+        capabilities.contains(.sidebar) ? [.aiSidebar] : []
     }
 
     func toolbarAllowedItemIdentifiers(
@@ -786,19 +974,23 @@ final class MainToolbarDelegate: NSObject, NSToolbarDelegate, NSToolbarItemValid
         case .aiProvider:
             return makeProviderItem()
         case .aiNewChat:
-            return makeItem(
+            let item = makeItem(
                 itemIdentifier,
                 symbol: "square.and.pencil",
                 label: "New Chat",
                 action: #selector(newChatAction)
             )
+            if nativeMode { item.toolTip = "New Chat (⌘N)" }
+            return item
         case .aiPrivateChat:
-            return makeItem(
+            let item = makeItem(
                 itemIdentifier,
                 symbol: "eye.slash",
-                label: "Private Chat",
+                label: nativeMode ? "Temporary Chat" : "Private Chat",
                 action: #selector(privateChatAction)
             )
+            if nativeMode { updateTemporaryChatItem(item, initializing: true) }
+            return item
         case .aiNewProject:
             return makeItem(
                 itemIdentifier,
@@ -821,12 +1013,15 @@ final class MainToolbarDelegate: NSObject, NSToolbarDelegate, NSToolbarItemValid
                 action: #selector(claudeCodeAction)
             )
         case .aiSidebar:
-            return makeItem(
+            let item = makeItem(
                 itemIdentifier,
                 symbol: "sidebar.left",
-                label: "Sidebar",
+                label: sidebarLabel,
                 action: #selector(sidebarAction)
             )
+            item.isNavigational = true
+            item.visibilityPriority = .high
+            return item
         case .aiSearch:
             return makeItem(
                 itemIdentifier,
@@ -850,7 +1045,7 @@ final class MainToolbarDelegate: NSObject, NSToolbarDelegate, NSToolbarItemValid
         case .aiChatBar:
             return makeItem(
                 itemIdentifier,
-                symbol: "bubble.left",
+                symbol: nativeMode ? "rectangle.on.rectangle" : "bubble.left",
                 label: "Chat Bar",
                 action: #selector(chatBarAction)
             )
@@ -863,6 +1058,36 @@ final class MainToolbarDelegate: NSObject, NSToolbarDelegate, NSToolbarItemValid
             )
         default:
             return nil
+        }
+    }
+
+    private var canToggleSidebar: Bool {
+        capabilities.contains(.sidebar) && (!nativeMode || coordinator?.native.isTemporary == false)
+    }
+
+    private func updateTemporaryChatItem(_ item: NSToolbarItem, initializing: Bool = false) {
+        guard let coordinator else { return }
+        let title = coordinator.privateChatTitle
+        let changed = item.label != title
+        guard initializing || changed else { return }
+        item.toolTip = "\(title) (⇧⌘N)"
+        guard changed else { return }
+        item.label = title
+        item.image = NSImage(systemSymbolName: coordinator.native.isTemporary ? "eye.slash.fill" : "eye.slash",
+                             accessibilityDescription: title)
+    }
+
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        switch item.action {
+        case #selector(sidebarAction): return canToggleSidebar
+        case #selector(privateChatAction):
+            if nativeMode, let coordinator, item.title != coordinator.privateChatTitle {
+                item.title = coordinator.privateChatTitle
+            }
+            return coordinator?.interfaceLocked == false
+        case #selector(switchProviderAction(_:)), #selector(modeAction), #selector(setupAction):
+            return coordinator?.interfaceLocked == false
+        default: return true
         }
     }
 
@@ -885,9 +1110,10 @@ final class MainToolbarDelegate: NSObject, NSToolbarDelegate, NSToolbarItemValid
         case .aiNewChat:
             return capabilities.contains(.newChat) && coordinator?.interfaceLocked != true
         case .aiPrivateChat:
+            if nativeMode { updateTemporaryChatItem(item) }
             return capabilities.contains(.privateChat) && coordinator?.interfaceLocked != true
         case .aiSidebar:
-            return capabilities.contains(.sidebar) && (!nativeMode || coordinator?.native.isTemporary == false)
+            return canToggleSidebar
         case .aiNewProject:
             return capabilities.contains(.newProject)
         case .aiProjects:
@@ -962,9 +1188,14 @@ final class MainToolbarDelegate: NSObject, NSToolbarDelegate, NSToolbarItemValid
     private func makeProviderItem() -> NSToolbarItem {
         let button = NSPopUpButton(frame: .zero, pullsDown: true)
         button.bezelStyle = .toolbar
-        let title = nativeMode ? provider.cliName : provider.displayName
+        let title = nativeMode ? provider.nativeName : provider.displayName
         button.addItem(withTitle: title)
+        if nativeMode {
+            button.imagePosition = .imageLeading
+            button.item(at: 0)?.image = provider.nativeIcon
+        }
         button.setAccessibilityLabel("Provider")
+        button.setAccessibilityValue(title)
         for choice in LLMProvider.allCases {
             button.menu?.addItem(providerMenuItem(choice))
         }
@@ -989,14 +1220,15 @@ final class MainToolbarDelegate: NSObject, NSToolbarDelegate, NSToolbarItemValid
 
     private func addModeItems(to menu: NSMenu) {
         menu.addItem(.separator())
-        menu.addItem(menuItem(nativeMode ? "Switch to Web" : "Switch to Native",
+        menu.addItem(menuItem(nativeMode ? ChatMode.web.switchTitle : ChatMode.native.switchTitle,
                               symbol: nativeMode ? "globe" : "bubble.left.and.text.bubble.right",
                               action: #selector(modeAction)))
-        menu.addItem(menuItem("Connection Setup…", symbol: "gearshape", action: #selector(setupAction)))
+        menu.addItem(menuItem("Setup and Connections…", symbol: "gearshape", action: #selector(setupAction)))
     }
 
     private func providerMenuItem(_ choice: LLMProvider) -> NSMenuItem {
-        let item = menuItem(nativeMode ? choice.cliName : choice.displayName, action: #selector(switchProviderAction(_:)))
+        let item = menuItem(nativeMode ? choice.nativeName : choice.displayName, action: #selector(switchProviderAction(_:)))
+        if nativeMode { item.image = choice.nativeIcon }
         item.representedObject = choice.rawValue
         item.state = choice == provider ? .on : .off
         return item
@@ -1062,7 +1294,7 @@ final class MainToolbarDelegate: NSObject, NSToolbarDelegate, NSToolbarItemValid
             menu.addItem(menuItem(nativeMode ? "Temporary Chat" : "Private Chat", symbol: "eye.slash", action: #selector(privateChatAction)))
         }
         if capabilities.contains(.sidebar) {
-            menu.addItem(menuItem("Toggle Sidebar", symbol: "sidebar.left", action: #selector(sidebarAction)))
+            menu.addItem(menuItem(sidebarLabel, symbol: "sidebar.left", action: #selector(sidebarAction)))
         }
         if capabilities.contains(.projects) {
             menu.addItem(menuItem("Projects", symbol: "folder", action: #selector(projectsAction)))
@@ -1077,7 +1309,8 @@ final class MainToolbarDelegate: NSObject, NSToolbarDelegate, NSToolbarItemValid
             menu.addItem(menuItem("\(provider.displayName) Settings", symbol: "gearshape", action: #selector(providerSettingsAction)))
         }
         menu.addItem(.separator())
-        menu.addItem(menuItem("Show Chat Bar", symbol: "bubble.left", action: #selector(chatBarAction)))
+        menu.addItem(menuItem("Show Chat Bar", symbol: nativeMode ? "rectangle.on.rectangle" : "bubble.left",
+                              action: #selector(chatBarAction)))
 
         addModeItems(to: menu)
         let item = NSMenuToolbarItem(itemIdentifier: .aiMore)

@@ -4,14 +4,198 @@
 //
 
 import AppKit
+import SwiftUI
 import WebKit
 import XCTest
 @testable import Thinspace
 
 @MainActor
 final class NativePolishTests: XCTestCase {
-    func testProviderKeysAndCustomizableToolbar() {
-        let coordinator = AppCoordinator.shared
+    private func toolbarFixture(suite: String = "Thinspace.Tests." + UUID().uuidString) throws -> AppCoordinator {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        addTeardownBlock {
+            try? FileManager.default.removeItem(at: directory)
+            UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite)
+        }
+        let catalog = AgentCatalog(workspace: NativeWorkspace(root: directory)) { _, _, _, _ in
+            AgentInfo(availability: .missing)
+        }
+        let composer = NativeComposer(provider: .claude, catalog: catalog,
+                                      store: NativeHistory(directory: directory), defaults: defaults)
+        return AppCoordinator(defaults: defaults, native: composer)
+    }
+
+    private func toolbarWindow() -> NSWindow {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 600),
+                              styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        return window
+    }
+
+    func testChatViewTitlesKeepExistingPreferences() {
+        XCTAssertEqual(ChatMode.allCases, [.native, .web])
+        XCTAssertEqual(ChatMode(rawValue: "native")?.title, "Default view")
+        XCTAssertEqual(ChatMode(rawValue: "web")?.title, "Web [Legacy]")
+        XCTAssertEqual(ChatMode.key, "chatInterface")
+    }
+
+    func testSettingsWidthRespectsTheActiveViewAndDoesNotOpenAnyWindows() throws {
+        let suite = "Thinspace.Tests.Width." + UUID().uuidString
+        let coordinator = try toolbarFixture(suite: suite)
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let chat = UserDefaultsKeys.nativePanelWidth.rawValue
+        let web = UserDefaultsKeys.panelWidth.rawValue
+        coordinator.setChatBarWidth(520)
+        XCTAssertNil(defaults.object(forKey: chat))
+        XCTAssertNil(defaults.object(forKey: web))
+
+        coordinator.selectMode(.native)
+        coordinator.setChatBarWidth(508.6)
+        XCTAssertEqual(defaults.integer(forKey: chat), 509)
+        XCTAssertNil(defaults.object(forKey: web))
+        XCTAssertNil(coordinator.webSession)
+
+        let browser = coordinator.webViewModel
+        browser.navigationDidStart(browser.wkWebView)
+        coordinator.selectMode(.web)
+        coordinator.setChatBarWidth(392)
+        XCTAssertEqual(defaults.integer(forKey: web), 440)
+        XCTAssertEqual(defaults.integer(forKey: chat), 509)
+        coordinator.setChatBarWidth(750)
+        coordinator.selectMode(.native)
+        coordinator.setChatBarWidth(.infinity)
+        XCTAssertEqual(defaults.integer(forKey: chat), 488)
+        XCTAssertEqual(defaults.integer(forKey: web), 750)
+        XCTAssertNil(defaults.object(forKey: UserDefaultsKeys.panelHeight.rawValue))
+    }
+
+    func testWelcomeWaitsForPresentationAndOnlyRunsOnce() throws {
+        let suite = "Thinspace.Tests.Welcome." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let coordinator = AppCoordinator(defaults: defaults)
+        XCTAssertTrue(coordinator.needsWelcome)
+        coordinator.showingSetup = true
+        coordinator.presentWelcomeIfNeeded()
+        XCTAssertFalse(coordinator.showingWelcome)
+        coordinator.showingSetup = false
+        coordinator.presentWelcomeIfNeeded()
+        XCTAssertTrue(coordinator.showingWelcome)
+        XCTAssertTrue(coordinator.interfaceLocked)
+        XCTAssertTrue(coordinator.needsWelcome, "A request can be interrupted before the sheet appears")
+        coordinator.selectMode(.native)
+        XCTAssertNil(coordinator.mode)
+        coordinator.welcomeDidAppear()
+        coordinator.showingWelcome = false
+        XCTAssertFalse(coordinator.interfaceLocked)
+        XCTAssertFalse(coordinator.needsWelcome)
+        let nextLaunch = AppCoordinator(defaults: defaults)
+        nextLaunch.presentWelcomeIfNeeded()
+        XCTAssertFalse(nextLaunch.showingWelcome)
+        XCTAssertNil(nextLaunch.mode)
+        XCTAssertNil(nextLaunch.webSession)
+    }
+
+    /// Simulate key status without taking focus from another app.
+    private final class WelcomeTestWindow: NSWindow {
+        var simulatedKey = false
+        override var isKeyWindow: Bool { simulatedKey }
+    }
+
+    func testWelcomeSheetOpensOnFirstVisibleWindowAndStaysDismissed() async throws {
+        let coordinator = try toolbarFixture()
+        let window = WelcomeTestWindow(contentRect: NSRect(x: -7000, y: -7000, width: 900, height: 720),
+                                       styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.isExcludedFromWindowsMenu = true
+        window.contentView = NSHostingView(rootView: MainWindowView(coordinator: coordinator))
+        defer {
+            if let sheet = window.attachedSheet { window.endSheet(sheet) }
+            window.contentView = nil
+            window.close()
+        }
+        let becameKey = NSWindow.didBecomeKeyNotification
+        NotificationCenter.default.post(name: becameKey, object: window)
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertFalse(coordinator.showingWelcome)
+        XCTAssertTrue(coordinator.needsWelcome)
+        window.orderBack(nil)
+        window.simulatedKey = true
+        NotificationCenter.default.post(name: becameKey, object: window)
+        for _ in 0..<80 where window.attachedSheet == nil || coordinator.needsWelcome {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        let sheet = try XCTUnwrap(window.attachedSheet)
+        XCTAssertTrue(coordinator.showingWelcome)
+        XCTAssertFalse(coordinator.needsWelcome)
+        let expected = WelcomeView.Layout.current.size
+        let actual = try XCTUnwrap(sheet.contentView?.bounds.size)
+        XCTAssertEqual(actual.width, expected.width, accuracy: 3)
+        XCTAssertEqual(actual.height, expected.height, accuracy: 3)
+        let enter = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                                                timestamp: ProcessInfo.processInfo.systemUptime,
+                                                windowNumber: sheet.windowNumber, context: nil,
+                                                characters: "\r", charactersIgnoringModifiers: "\r",
+                                                isARepeat: false, keyCode: 36))
+        XCTAssertTrue(sheet.performKeyEquivalent(with: enter))
+        for _ in 0..<80 where window.attachedSheet != nil {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertNil(window.attachedSheet)
+        NotificationCenter.default.post(name: becameKey, object: window)
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertFalse(coordinator.showingWelcome)
+        XCTAssertNil(coordinator.mode)
+    }
+
+    func testWelcomeArtworkFitsTheSheetAndYieldsToTheControlsOnSmallDisplays() throws {
+        let desktop = WelcomeView.Layout(visibleSize: CGSize(width: 1440, height: 900))
+        XCTAssertEqual(desktop.size, CGSize(width: 768, height: 576))
+        let image = try XCTUnwrap(Bundle.main.image(forResource: "WelcomeLandscape"))
+        XCTAssertEqual(image.size, CGSize(width: desktop.landscapeWidth, height: desktop.size.height))
+
+        let small = WelcomeView.Layout(visibleSize: CGSize(width: 720, height: 520))
+        XCTAssertTrue(small.showsLandscape)
+        XCTAssertGreaterThanOrEqual(small.size.width - small.landscapeWidth, 380)
+        XCTAssertLessThanOrEqual(small.size.height, 520 - 94)
+        XCTAssertLessThanOrEqual(small.landscapeWidth, small.size.height * image.size.width / image.size.height)
+
+        let narrow = WelcomeView.Layout(visibleSize: CGSize(width: 480, height: 460))
+        XCTAssertFalse(narrow.showsLandscape)
+        XCTAssertLessThan(narrow.size.width, 480)
+        XCTAssertLessThan(narrow.size.height, 460)
+    }
+
+    func testIconMorphOpensTheIBeamAtTheOriginalSplit() throws {
+        for name in ["WelcomeOriginal", "WelcomeIcon"] {
+            let image = try XCTUnwrap(Bundle.main.image(forResource: name))
+            XCTAssertEqual(image.size, CGSize(width: 136, height: 136))
+        }
+        let start = IconMorph.Frame(progress: 0)
+        XCTAssertEqual(start.cursorOpacity, 0)
+        XCTAssertEqual(start.finish, 0)
+        XCTAssertEqual(start.cursor.size, CGSize(width: 40, height: 292))
+        let end = IconMorph.Frame(progress: 1)
+        XCTAssertEqual(end.finish, 1)
+        XCTAssertEqual(end.cursor.size, CGSize(width: 124, height: 336))
+        var previous = start.cursor
+        for sample in 1...100 {
+            let frame = IconMorph.Frame(progress: Double(sample) / 100)
+            XCTAssertEqual(frame.cursor.midX, 392.32, accuracy: 0.001)
+            XCTAssertEqual(frame.cursor.midY, 512, accuracy: 0.001)
+            XCTAssertGreaterThanOrEqual(frame.cursor.width, previous.width)
+            XCTAssertGreaterThanOrEqual(frame.cursor.height, previous.height)
+            XCTAssertLessThanOrEqual(frame.finish, frame.cursorOpacity)
+            XCTAssertTrue(frame.cursorMask.contains(CGPoint(x: 392.32, y: 512)))
+            XCTAssertFalse(frame.cursorMask.contains(CGPoint(x: 352, y: 512)))
+            XCTAssertFalse(frame.cursorMask.contains(CGPoint(x: 432, y: 512)))
+            previous = frame.cursor
+        }
+    }
+
+    func testProviderKeysAndCustomizableToolbar() throws {
+        let coordinator = try toolbarFixture()
         XCTAssertEqual(LLMProvider.allCases.map(\.switchShortcut), ["1", "2", "3"])
         for provider in LLMProvider.allCases {
             let delegate = MainToolbarDelegate(
@@ -28,6 +212,126 @@ final class NativePolishTests: XCTestCase {
             XCTAssertTrue(allowed.contains(.aiChatBar))
             XCTAssertEqual(allowed.contains(.aiProjects), provider == .claude)
         }
+    }
+
+    func testSidebarLeadsDefaultAndRestoredLayoutsWithoutReorderingCustomTools() throws {
+        let coordinator = try toolbarFixture()
+        let window = toolbarWindow()
+        defer { window.close() }
+        for mode in ChatMode.allCases {
+            for provider in LLMProvider.allCases {
+                let delegate = MainToolbarDelegate(
+                    coordinator: coordinator, provider: provider,
+                    capabilities: mode == .native ? [.newChat, .privateChat, .sidebar] : provider.capabilities,
+                    nativeMode: mode == .native
+                )
+                let toolbar = NSToolbar(identifier: NSToolbar.Identifier(UUID().uuidString))
+                toolbar.delegate = delegate
+                window.toolbar = toolbar
+                defer { window.toolbar = nil }
+                let defaults = delegate.toolbarDefaultItemIdentifiers(toolbar)
+                XCTAssertEqual(defaults.first, .aiSidebar)
+                XCTAssertTrue(delegate.toolbarImmovableItemIdentifiers(toolbar).contains(.aiSidebar))
+                let sidebar = try XCTUnwrap(delegate.toolbar(
+                    toolbar, itemForItemIdentifier: .aiSidebar, willBeInsertedIntoToolbar: true
+                ))
+                XCTAssertTrue(sidebar.isNavigational)
+                XCTAssertEqual(sidebar.visibilityPriority, .high)
+                XCTAssertEqual(sidebar.label, mode == .native ? "Toggle Chat History" : "Toggle Sidebar")
+                XCTAssertEqual(sidebar.toolTip, sidebar.label)
+                XCTAssertNotNil(sidebar.action)
+
+                let tools: [NSToolbarItem.Identifier] = [.aiChatBar, .space, .aiProvider, .flexibleSpace, .aiPrivateChat]
+                for restored in [tools, tools + [.aiSidebar]] {
+                    toolbar.itemIdentifiers = restored
+                    delegate.positionSidebar(in: toolbar)
+                    XCTAssertEqual(toolbar.itemIdentifiers, [.aiSidebar] + tools)
+                    let leading = try XCTUnwrap(toolbar.items.first)
+                    delegate.positionSidebar(in: toolbar)
+                    XCTAssertTrue(toolbar.items.first === leading)
+                }
+            }
+        }
+    }
+
+    func testModeAndHistoryChangesKeepTitleHiddenAndProviderCurrent() throws {
+        let coordinator = try toolbarFixture()
+        let window = toolbarWindow()
+        defer { window.close() }
+        window.title = "Fixture conversation"
+        coordinator.attachMainToolbar(to: window)
+
+        func checkToolbar(_ name: String) throws {
+            XCTAssertEqual(window.titleVisibility, .hidden)
+            XCTAssertEqual(window.title, "Fixture conversation")
+            let toolbar = try XCTUnwrap(window.toolbar)
+            XCTAssertTrue(toolbar.allowsUserCustomization)
+            XCTAssertEqual(toolbar.itemIdentifiers.first, .aiSidebar)
+            let provider = try XCTUnwrap(toolbar.items.first { $0.itemIdentifier == .aiProvider })
+            let button = try XCTUnwrap(provider.view as? NSPopUpButton)
+            XCTAssertEqual(button.item(at: 0)?.title, name)
+            XCTAssertEqual(button.accessibilityLabel(), "Provider")
+            XCTAssertEqual(provider.menuFormRepresentation?.title, name)
+            let menu = try XCTUnwrap(provider.menuFormRepresentation?.submenu)
+            XCTAssertEqual(menu.items.filter { $0.state == .on }.map(\.title), [name])
+            let switchTitle = coordinator.isNative ? "Switch to Web [Legacy]" : "Switch to Default view"
+            XCTAssertNotNil(menu.item(withTitle: switchTitle))
+            if coordinator.isNative { XCTAssertNotNil(button.item(at: 0)?.image) }
+        }
+
+        // Simulate a started document before activation so Web never loads a provider home page.
+        let web = coordinator.webViewModel
+        web.navigationDidStart(web.wkWebView)
+        window.titleVisibility = .visible
+        coordinator.selectMode(.web)
+        try checkToolbar(web.provider.displayName)
+        XCTAssertNil(web.wkWebView.url)
+
+        window.titleVisibility = .visible
+        coordinator.selectMode(.native, nativeProvider: .claude)
+        try checkToolbar("Claude")
+        window.titleVisibility = .visible
+        coordinator.attachMainToolbar(to: window)
+        try checkToolbar("Claude")
+
+        let chat = NativeChat(provider: .gemini, messages: [ChatMessage(role: .user, text: "Saved chat")])
+        coordinator.native.open(chat)
+        XCTAssertEqual(coordinator.native.chat.id, chat.id)
+        XCTAssertEqual(coordinator.activeProvider, .gemini)
+        try checkToolbar("Antigravity")
+    }
+
+    func testNativeChatSearchRespectsTemporaryModeAndLeavesTheDraftAlone() throws {
+        let coordinator = try toolbarFixture()
+        coordinator.selectMode(.native)
+        let composer = coordinator.native
+        composer.text = "A draft to keep"
+        composer.setPickerOpen(true)
+        coordinator.searchNativeChats()
+        XCTAssertTrue(composer.showingHistory)
+        XCTAssertTrue(composer.focusHistorySearch)
+        XCTAssertFalse(composer.pickerOpen)
+        XCTAssertEqual(composer.text, "A draft to keep")
+        composer.focusHistorySearch = false
+        coordinator.toggleSidebar()
+        composer.toggleTemporary()
+        coordinator.searchNativeChats()
+        XCTAssertFalse(composer.showingHistory)
+        XCTAssertFalse(composer.focusHistorySearch)
+        composer.toggleTemporary()
+        XCTAssertEqual(composer.text, "A draft to keep")
+        XCTAssertNil(coordinator.webSession)
+    }
+
+    func testNativeMenuMarksAreBundledAndChatGPTUsesWhite() {
+        for agent in LLMProvider.allCases {
+            let icon = agent.nativeIcon
+            XCTAssertTrue(icon.isValid)
+            XCTAssertFalse(icon.isTemplate)
+            XCTAssertEqual(icon.size, NSSize(width: 16, height: 16))
+        }
+        XCTAssertEqual(LLMProvider.chatgpt.accent, .white)
+        XCTAssertEqual(LLMProvider.chatgpt.surfaceTint, .primary)
     }
 
     func testRetryDestinationStaysWithTheProvider() throws {

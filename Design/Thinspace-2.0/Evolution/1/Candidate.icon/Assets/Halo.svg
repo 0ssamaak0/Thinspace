@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <radialGradient id="halation">
+      <stop offset="0" stop-color="#99caff"/>
+      <stop offset=".25" stop-color="#99caff" stop-opacity=".73"/>
+      <stop offset=".55" stop-color="#99caff" stop-opacity=".26"/>
+      <stop offset=".76" stop-color="#99caff" stop-opacity=".065"/>
+      <stop offset="1" stop-color="#99caff" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <path fill="url(#halation)" d="M 238 51 h 356 v 922 h -356 Z"/>
+</svg>

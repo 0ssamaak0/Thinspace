@@ -8,75 +8,39 @@ struct ModeSetupView: View {
     @Environment(\.dismiss) private var dismiss
     private var catalog: AgentCatalog { coordinator.native.catalog }
     private var activeChoice: ChatMode? { choice ?? coordinator.mode }
-    private var recommended: LLMProvider? {
+    private var checking: Bool {
+        LLMProvider.allCases.contains { catalog[$0].availability == .checking }
+    }
+
+    private var agent: LLMProvider? {
+        // Keep an explicit choice stable while Check Again updates individual rows.
+        if let selected { return catalog[selected].availability == .ready ? selected : nil }
         let saved = coordinator.native.provider
         if catalog[saved].availability == .ready { return saved }
         return LLMProvider.allCases.first { catalog[$0].availability == .ready }
     }
-    private var agent: LLMProvider? { selected ?? recommended }
+
     private var canContinue: Bool {
-        if activeChoice == .web { return true }
-        return activeChoice == .native && agent.map { catalog[$0].availability == .ready } == true
+        !coordinator.interfaceLocked && (activeChoice == .web || (activeChoice == .native && agent != nil))
     }
 
     var body: some View {
         GeometryReader { geo in
-            ScrollView {
-                VStack(spacing: 18) {
-                    VStack(spacing: 6) {
-                        Image(nsImage: NSApp.applicationIconImage)
-                            .resizable().frame(width: 64, height: 64)
-                        Text("Choose how to chat").font(.system(size: 27, weight: .semibold))
-                        Text("You can change this anytime from the Provider menu.")
-                            .foregroundStyle(.secondary)
+            let wide = geo.size.width >= 528
+            let inset: CGFloat = wide ? 28 : 18
+            let content = options(wide: wide).padding(.horizontal, inset)
+            VStack(spacing: 14) {
+                ViewThatFits(in: .vertical) {
+                    content.fixedSize(horizontal: false, vertical: true)
+                    ScrollView {
+                        content
                     }
-                    if geo.size.width >= 528 {
-                        HStack(alignment: .top, spacing: 14) { modeCard(.web); modeCard(.native) }
-                    } else {
-                        VStack(spacing: 8) { modeCard(.web); modeCard(.native) }
-                    }
-                    VStack(spacing: 8) {
-                        HStack {
-                            Text("Native connections").fontWeight(.semibold)
-                            Spacer()
-                            Button("Check Again", systemImage: "arrow.clockwise") {
-                                catalog.refreshAll()
-                            }
-                            .buttonStyle(.borderless)
-                            .disabled(LLMProvider.allCases.contains(where: { catalog[$0].availability == .checking }))
-                        }.padding(.horizontal, 4)
-                        VStack(spacing: 0) {
-                            ForEach(LLMProvider.allCases) { provider in
-                                if provider != LLMProvider.allCases.first { Divider().padding(.leading, 39) }
-                                agentRow(provider)
-                            }
-                        }
-                        .background(.background.opacity(0.65), in: .rect(cornerRadius: 16))
-                        .overlay { RoundedRectangle(cornerRadius: 16).stroke(.quaternary) }
-                        Text("Native uses your CLI accounts and works in ~/Thinspace. Provider usage limits apply.")
-                            .font(.callout).foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 4)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    HStack {
-                        if coordinator.mode != nil {
-                            Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                        }
-                        Spacer()
-                        Button(continueTitle) {
-                            guard let mode = activeChoice else { return }
-                            if coordinator.mode != nil { dismiss() }
-                            coordinator.selectMode(mode, nativeProvider: agent)
-                        }
-                        .keyboardShortcut(.defaultAction)
-                        .buttonStyle(.borderedProminent)
-                        .disabled(!canContinue)
-                    }.controlSize(.large)
                 }
-                .padding(.horizontal, 28).padding(.vertical, 22)
-                .frame(maxWidth: 620)
-                .frame(maxWidth: .infinity, minHeight: geo.size.height)
+                actions.padding(.horizontal, inset)
             }
+            .padding(.vertical, 18)
+            .frame(maxWidth: 620)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(Color(nsColor: .windowBackgroundColor))
         .onAppear {
@@ -85,10 +49,52 @@ struct ModeSetupView: View {
         }
     }
 
+    private func options(wide: Bool) -> some View {
+        let cards = wide
+            ? AnyLayout(HStackLayout(alignment: .top, spacing: 14))
+            : AnyLayout(VStackLayout(spacing: 8))
+        return VStack(spacing: 16) {
+            VStack(spacing: 6) {
+                Image(nsImage: NSApp.applicationIconImage)
+                    .resizable().frame(width: 52, height: 52)
+                    .accessibilityHidden(true)
+                Text("Choose how to chat").font(.largeTitle.weight(.semibold))
+                    .accessibilityAddTraits(.isHeader)
+                Text("Switch views anytime in the Provider menu.")
+                    .foregroundStyle(.secondary)
+            }
+            .multilineTextAlignment(.center)
+
+            cards {
+                modeCard(.native)
+                modeCard(.web)
+            }
+            connections
+        }
+    }
+
+    private var actions: some View {
+        HStack {
+            if coordinator.mode != nil {
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+            }
+            Spacer()
+            Button(continueTitle) {
+                guard canContinue, let mode = activeChoice else { return }
+                if coordinator.mode != nil { dismiss() }
+                coordinator.selectMode(mode, nativeProvider: mode == .native ? agent : nil)
+            }
+            .keyboardShortcut(.defaultAction)
+            .buttonStyle(.borderedProminent)
+            .disabled(!canContinue)
+        }
+        .controlSize(.large)
+    }
+
     private var continueTitle: String {
         switch activeChoice {
-        case .web: "Continue with Web"
-        case .native: agent.map { "Continue with " + $0.cliName } ?? "Continue with Native"
+        case .web: "Continue with " + ChatMode.web.title
+        case .native: agent.map { "Continue with " + $0.nativeName } ?? "Continue with " + ChatMode.native.title
         case nil: "Continue"
         }
     }
@@ -97,24 +103,25 @@ struct ModeSetupView: View {
         let chosen = activeChoice == mode
         return Button {
             choice = mode
-            if mode == .native, let selected, catalog[selected].availability != .ready { self.selected = nil }
         } label: {
             VStack(alignment: .leading, spacing: 9) {
                 HStack {
                     Image(systemName: mode == .web ? "globe" : "bubble.left.and.text.bubble.right")
                         .font(.system(size: 20)).foregroundStyle(.tint)
+                        .accessibilityHidden(true)
                     Text(mode.title).font(.system(size: 17, weight: .semibold))
                     Spacer()
                     Image(systemName: chosen ? "checkmark.circle.fill" : "circle")
                         .foregroundStyle(chosen ? Color.accentColor : Color.secondary.opacity(0.45))
                         .font(.title2)
+                        .accessibilityHidden(true)
                 }
-                Text(mode == .web ? "Use the full Claude, Gemini and ChatGPT websites." :
-                    "Chat with an installed CLI in a native window with file previews.")
+                Text(mode == .web ? "Use the Claude, Gemini, or ChatGPT website." :
+                    "Use a command-line tool to chat and preview files.")
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     .multilineTextAlignment(.leading).lineSpacing(2)
             }
-            .padding(16).frame(maxWidth: .infinity, minHeight: 112, alignment: .topLeading)
+            .padding(14).frame(maxWidth: .infinity, minHeight: 102, alignment: .topLeading)
             .background(chosen ? Color.accentColor.opacity(0.095) : Color(nsColor: .controlBackgroundColor).opacity(0.5),
                         in: .rect(cornerRadius: 18))
             .overlay {
@@ -126,39 +133,117 @@ struct ModeSetupView: View {
         .accessibilityAddTraits(chosen ? .isSelected : [])
     }
 
-    private func agentRow(_ provider: LLMProvider) -> some View {
-        let info = catalog[provider]
-        let chosen = agent == provider && activeChoice == .native
-        return HStack(spacing: 10) {
-            Button {
-                choice = .native
-                selected = provider
-            } label: {
-                HStack(spacing: 10) {
-                    Image(systemName: chosen ? "checkmark.circle.fill" : "circle")
-                        .foregroundStyle(chosen ? Color.accentColor : .secondary.opacity(0.45))
-                    Text(provider.cliName).fontWeight(.medium)
-                    if !info.version.isEmpty { Text(info.version).font(.caption).foregroundStyle(.secondary) }
-                    Spacer(minLength: 4)
-                    switch info.availability {
-                    case .checking: ProgressView().controlSize(.mini)
-                    case .ready: Image(systemName: "checkmark").foregroundStyle(.green).fontWeight(.semibold)
-                    default: EmptyView()
-                    }
-                    Text(info.availability.label).foregroundStyle(.secondary)
-                }.contentShape(Rectangle())
+    private var connections: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("\(ChatMode.native.title) providers").font(.headline).accessibilityAddTraits(.isHeader)
+                Spacer()
+                Button("Check Again", systemImage: "arrow.clockwise") {
+                    catalog.refreshAll()
+                }
+                .buttonStyle(.borderless)
+                .disabled(checking)
             }
-            .buttonStyle(.plain)
-            .disabled(info.availability != .ready)
-            .accessibilityAddTraits(chosen ? .isSelected : [])
-            .help(info.executable?.path ?? provider.executableName)
+            .padding(.horizontal, 4)
+
+            VStack(spacing: 0) {
+                ForEach(LLMProvider.allCases) { provider in
+                    if provider != LLMProvider.allCases.first { Divider().padding(.leading, 70) }
+                    NativeConnectionRow(provider: provider, info: catalog[provider],
+                                        chosen: activeChoice == .native && agent == provider) {
+                        selected = provider
+                        choice = .native
+                    }
+                }
+            }
+            .background(.background.opacity(0.65), in: .rect(cornerRadius: 16))
+            .overlay { RoundedRectangle(cornerRadius: 16).stroke(.quaternary) }
+
+            Group {
+                if activeChoice == .native, agent == nil {
+                    if checking {
+                        Text("Checking connections… You can select any ready provider.")
+                    } else if LLMProvider.allCases.contains(where: { catalog[$0].availability == .ready }) {
+                        Text("Select a ready provider to continue. To retry your previous provider, click Check Again.")
+                    } else {
+                        Text("Set up a provider and click Check Again, or choose \(ChatMode.web.title).")
+                    }
+                } else {
+                    Text("\(ChatMode.native.title) uses your command-line accounts in ~/Thinspace. Provider usage limits apply.")
+                }
+            }
+            .font(.callout).foregroundStyle(.secondary)
+            .lineLimit(2...)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 4)
+        }
+    }
+}
+
+private struct NativeConnectionRow: View {
+    let provider: LLMProvider
+    let info: AgentInfo
+    let chosen: Bool
+    let select: () -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            if info.availability == .ready {
+                Button(action: select) { details }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(chosen ? .isSelected : [])
+                    .accessibilityHint("Selects this provider for \(ChatMode.native.title).")
+            } else {
+                details
+            }
             if info.availability == .signedOut {
                 LoginHelp(provider: provider)
             } else if info.availability == .missing {
-                Link("Install", destination: provider.setupURL).font(.callout)
+                Link("Install", destination: provider.setupURL)
+                    .font(.callout)
+                    .accessibilityLabel("Install \(provider.cliName)")
+            } else if case .failed = info.availability {
+                Link("Setup Guide", destination: provider.setupURL)
+                    .font(.callout).fixedSize()
+                    .accessibilityLabel("Setup guide for \(provider.cliName)")
             }
         }
-        .padding(.horizontal, 14).frame(minHeight: 44)
+        .padding(.horizontal, 14)
+    }
+
+    private var details: some View {
+        HStack(spacing: 10) {
+            Image(systemName: chosen ? "checkmark.circle.fill" : "circle")
+                .foregroundStyle(chosen ? Color.accentColor : Color.secondary.opacity(0.45))
+                .frame(width: 16)
+                .opacity(info.availability == .ready ? 1 : 0)
+                .accessibilityHidden(true)
+            ProviderMark(provider: provider, size: 22).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(provider.nativeName).fontWeight(.medium)
+                Text(info.version.isEmpty ? provider.cliName : "\(provider.cliName) \(info.version)")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .lineLimit(1).truncationMode(.tail)
+            }
+            Spacer(minLength: 0)
+            HStack(spacing: 5) {
+                switch info.availability {
+                case .checking: ProgressView().controlSize(.mini).accessibilityHidden(true)
+                case .ready: Image(systemName: "checkmark").foregroundStyle(.green).accessibilityHidden(true)
+                case .failed: Image(systemName: "exclamationmark.triangle").accessibilityHidden(true)
+                default: EmptyView()
+                }
+                Text(info.availability.label)
+            }
+            .font(.callout).foregroundStyle(.secondary)
+            .multilineTextAlignment(.trailing)
+            .fixedSize(horizontal: false, vertical: true)
+            .layoutPriority(1)
+        }
+        .frame(minHeight: 50)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+        .help(info.executable?.path ?? provider.executableName)
     }
 }
 
@@ -166,20 +251,26 @@ private struct LoginHelp: View {
     let provider: LLMProvider
     @State private var open = false
     var body: some View {
-        Button("How to sign in", systemImage: "questionmark.circle") { open.toggle() }
-            .labelStyle(.iconOnly).buttonStyle(.borderless)
+        Button("Sign In…") { open.toggle() }
+            .font(.callout).buttonStyle(.borderless)
+            .help("Show Terminal sign-in instructions")
+            .accessibilityLabel("How to sign in to \(provider.cliName)")
             .popover(isPresented: $open) {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("Sign in to \(provider.cliName)").font(.headline)
-                    Text("Run this in Terminal, finish signing in and choose Check Again.")
+                    Text("Run this command in Terminal. After signing in, return to Thinspace and click Check Again.")
                         .fixedSize(horizontal: false, vertical: true)
                     HStack {
                         Text(provider.loginCommand).monospaced().textSelection(.enabled)
                         Spacer()
                         Button("Copy") {
                             NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(provider.loginCommand, forType: .string)
+                            if NSPasteboard.general.setString(provider.loginCommand, forType: .string) {
+                                open = false
+                            }
                         }
+                        .keyboardShortcut(.defaultAction)
+                        .accessibilityLabel("Copy sign-in command")
                     }
                 }.padding().frame(width: 295)
             }

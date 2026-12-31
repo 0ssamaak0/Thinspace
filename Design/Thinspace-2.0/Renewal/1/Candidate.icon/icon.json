@@ -1,0 +1,353 @@
+{
+  "features": [
+    "refractivity"
+  ],
+  "supported-platforms": {
+    "squares": "shared"
+  },
+  "groups": [
+    {
+      "name": "Rim",
+      "layers": [
+        {
+          "name": "Front face",
+          "image-name": "Frame.svg",
+          "glass": true,
+          "fill-specializations": [
+            {
+              "appearance": "dark",
+              "value": {
+                "linear-gradient": [
+                  "extended-srgb:0.44706,0.51765,1.00000,1.00000",
+                  "extended-srgb:0.16078,0.10980,0.80784,1.00000"
+                ],
+                "orientation": {
+                  "start": {
+                    "x": 0.23,
+                    "y": 0.14
+                  },
+                  "stop": {
+                    "x": 0.67,
+                    "y": 0.91
+                  }
+                }
+              }
+            },
+            {
+              "appearance": "tinted",
+              "value": {
+                "solid": "extended-srgb:0.90196,0.90196,0.90196,1.00000"
+              }
+            }
+          ]
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.74
+      },
+      "specular": true,
+      "translucency-specializations": [
+        {
+          "value": {
+            "enabled": true,
+            "value": 0.12
+          }
+        },
+        {
+          "appearance": "dark",
+          "value": {
+            "enabled": true,
+            "value": 0.24
+          }
+        },
+        {
+          "appearance": "tinted",
+          "value": {
+            "enabled": true,
+            "value": 0.12
+          }
+        }
+      ],
+      "lighting": "combined",
+      "blur-material": 0.25,
+      "refractivity": {
+        "enabled": true,
+        "depth": 0.39,
+        "strength": 0.41
+      }
+    },
+    {
+      "name": "Light",
+      "layers": [
+        {
+          "name": "Caret",
+          "image-name": "Caret.svg",
+          "glass": false,
+          "fill-specializations": [
+            {
+              "value": {
+                "linear-gradient": [
+                  "extended-srgb:0.99216,0.99216,0.97647,1.00000",
+                  "extended-srgb:0.99608,1.00000,0.73725,1.00000"
+                ],
+                "orientation": {
+                  "start": {
+                    "x": 0.5,
+                    "y": 0
+                  },
+                  "stop": {
+                    "x": 0.5,
+                    "y": 1
+                  }
+                }
+              }
+            },
+            {
+              "appearance": "dark",
+              "value": {
+                "linear-gradient": [
+                  "extended-srgb:0.96471,1.00000,0.79216,1.00000",
+                  "extended-srgb:0.88627,1.00000,0.21569,1.00000"
+                ],
+                "orientation": {
+                  "start": {
+                    "x": 0.5,
+                    "y": 0
+                  },
+                  "stop": {
+                    "x": 0.5,
+                    "y": 1
+                  }
+                }
+              }
+            },
+            {
+              "appearance": "tinted",
+              "value": {
+                "solid": "extended-srgb:1.00000,1.00000,1.00000,1.00000"
+              }
+            }
+          ]
+        },
+        {
+          "name": "Glow",
+          "image-name": "Glow.svg",
+          "glass": false,
+          "opacity-specializations": [
+            {
+              "value": 0.4
+            },
+            {
+              "appearance": "dark",
+              "value": 0.46
+            },
+            {
+              "appearance": "tinted",
+              "value": 0.1
+            }
+          ]
+        }
+      ],
+      "shadow": {
+        "kind": "none",
+        "opacity": 0
+      },
+      "specular": false,
+      "translucency": {
+        "enabled": false,
+        "value": 0.5
+      }
+    },
+    {
+      "name": "Opening",
+      "layers": [
+        {
+          "name": "Recess",
+          "image-name": "Recess.svg",
+          "glass": true,
+          "fill-specializations": [
+            {
+              "appearance": "dark",
+              "value": {
+                "linear-gradient": [
+                  "extended-srgb:0.08235,0.06667,0.31373,1.00000",
+                  "extended-srgb:0.00784,0.01569,0.07059,1.00000"
+                ],
+                "orientation": {
+                  "start": {
+                    "x": 0.22,
+                    "y": 0.37
+                  },
+                  "stop": {
+                    "x": 0.87,
+                    "y": 0.55
+                  }
+                }
+              }
+            },
+            {
+              "appearance": "tinted",
+              "value": {
+                "solid": "extended-srgb:0.01961,0.01961,0.01961,1.00000"
+              }
+            }
+          ]
+        }
+      ],
+      "shadow": {
+        "kind": "none",
+        "opacity": 0
+      },
+      "specular": true,
+      "lighting": "combined",
+      "blur-material": 0.25,
+      "refractivity": {
+        "enabled": true,
+        "depth": 0.41,
+        "strength": 0.14
+      },
+      "translucency": {
+        "enabled": true,
+        "value": 0.13
+      }
+    },
+    {
+      "name": "Side walls",
+      "layers": [
+        {
+          "name": "Inner wall",
+          "image-name": "InnerWall.svg",
+          "glass": true,
+          "fill-specializations": [
+            {
+              "appearance": "dark",
+              "value": {
+                "linear-gradient": [
+                  "extended-srgb:0.98039,1.00000,0.07059,1.00000",
+                  "extended-srgb:0.53333,0.78824,0.03137,1.00000"
+                ],
+                "orientation": {
+                  "start": {
+                    "x": 0.79,
+                    "y": 0.85
+                  },
+                  "stop": {
+                    "x": 0.58,
+                    "y": 0.13
+                  }
+                }
+              }
+            },
+            {
+              "appearance": "tinted",
+              "value": {
+                "solid": "extended-srgb:0.40000,0.40000,0.40000,1.00000"
+              }
+            }
+          ]
+        },
+        {
+          "name": "Outer wall",
+          "image-name": "OuterWall.svg",
+          "glass": true,
+          "opacity-specializations": [
+            {
+              "value": 1
+            },
+            {
+              "appearance": "dark",
+              "value": 0.92
+            },
+            {
+              "appearance": "tinted",
+              "value": 1
+            }
+          ],
+          "fill-specializations": [
+            {
+              "appearance": "dark",
+              "value": {
+                "linear-gradient": [
+                  "extended-srgb:0.06275,0.06667,0.21961,1.00000",
+                  "extended-srgb:0.27451,0.25490,0.98431,1.00000"
+                ],
+                "orientation": {
+                  "start": {
+                    "x": 0.8,
+                    "y": 0.89
+                  },
+                  "stop": {
+                    "x": 0.86,
+                    "y": 0.27
+                  }
+                }
+              }
+            },
+            {
+              "appearance": "tinted",
+              "value": {
+                "solid": "extended-srgb:0.47059,0.47059,0.47059,1.00000"
+              }
+            }
+          ]
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.47
+      },
+      "specular": true,
+      "lighting": "combined",
+      "blur-material": 0.25,
+      "refractivity": {
+        "enabled": true,
+        "depth": 0.41,
+        "strength": 0.09
+      },
+      "translucency": {
+        "enabled": true,
+        "value": 0.14
+      }
+    }
+  ],
+  "fill-specializations": [
+    {
+      "value": {
+        "linear-gradient": [
+          "extended-srgb:0.16471,0.17647,0.28235,1.00000",
+          "extended-srgb:0.01569,0.01569,0.06275,1.00000"
+        ],
+        "orientation": {
+          "start": {
+            "x": 0.19,
+            "y": 0.07
+          },
+          "stop": {
+            "x": 0.61,
+            "y": 0.97
+          }
+        }
+      }
+    },
+    {
+      "appearance": "dark",
+      "value": {
+        "linear-gradient": [
+          "extended-srgb:0.08235,0.08627,0.14510,1.00000",
+          "extended-srgb:0.00000,0.00000,0.01569,1.00000"
+        ],
+        "orientation": {
+          "start": {
+            "x": 0.2,
+            "y": 0
+          },
+          "stop": {
+            "x": 0.7,
+            "y": 1
+          }
+        }
+      }
+    }
+  ]
+}

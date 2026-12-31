@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Generate the Thinspace app-icon layer PNGs described in icon.md.
 
-Draws the four flat silhouettes consumed by Resources/AppIcon.icon —
+Draws the four flat silhouettes for Design/Thinspace-2.0/Original.icon.
 Icon Composer supplies all shading, so every asset is white-on-transparent.
 The composition is identical in every appearance; only the fills in
 icon.json change. Geometry lives in the constants below and must match

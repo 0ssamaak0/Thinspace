@@ -1,4 +1,32 @@
-# Thinspace — icon design brief
+# Thinspace 2.0 icon
+
+[Refracted Cursor](Design/Thinspace-2.0/RefractedCursor.png) uses a neutral glass
+pill over a Mac I-beam. Open [AppIcon.icon](Resources/AppIcon.icon) in Icon
+Composer to adjust the material.
+
+The [capsule](Resources/AppIcon.icon/Assets/Surface.svg) measures 704 × 224 points
+on a 1024-point canvas. Its outer bounds and the cursor center at x = 392.32
+match the Chat Bar from 1.3. The light tile shades from `#F3F6FB` to `#B1BCC9`.
+The dark tile shades from `#222224` to `#0B0B0C`.
+
+- **Glass body** gives the pill its depth, translucency and shadow.
+- **Cursor** combines the [38-point stem](Resources/AppIcon.icon/Assets/IBeam.svg)
+  with a [wider silhouette](Resources/AppIcon.icon/Assets/Transmission.svg)
+  confined to the glass. The tips span 124 points and the cursor is 336 points tall.
+- **Glass surface** uses the capsule again for the front lens. Fine
+  [neutral highlights](Resources/AppIcon.icon/Assets/Caustics.svg) follow
+  the two rounded ends and the magnified part of the cursor.
+
+The welcome animation starts with the [1.3 icon](Design/Thinspace-2.0/Original.icon).
+Its last frame and Settings use the same [WelcomeIcon](Views/Welcome/Welcome.xcassets/WelcomeIcon.imageset)
+image set. Refresh its 136- and 272-pixel light and dark exports after editing
+the icon. The [menu bar and Live Activity template](Resources/Assets.xcassets/MenuBarIcon.imageset/Thinspace.svg)
+keeps a one-point gap on each side of the cursor at 18 points.
+[Compare the two releases](Design/Thinspace-2.0/README.md).
+
+---
+
+# Thinspace 1.3 icon design brief (archive)
 
 A specification for the application icon and the menu bar icon. Written to be
 executed without access to the conversations that produced it.
@@ -90,7 +118,7 @@ canvas.
 
 ## Application icon
 
-Authored at `Resources/AppIcon.icon/` — an `icon.json` manifest plus PNG layers
+Authored at `Design/Thinspace-2.0/Original.icon/` — an `icon.json` manifest plus PNG layers
 under `Assets/`. **The artwork is flat white-on-transparent silhouettes only** —
 no baked gradients, no painted highlights. Icon Composer's Liquid Glass
 renderer supplies all shading; the bloom layers are light sources drawn as soft
@@ -200,7 +228,7 @@ mark. The icon does what the app does.
 
 ## Deliverables
 
-**App icon** — `Resources/AppIcon.icon/`: `icon.json` plus `Assets/capsule.png`,
+**App icon** — `Design/Thinspace-2.0/Original.icon/`: `icon.json` plus `Assets/capsule.png`,
 `caret.png`, `bloom.png`, `spill.png`, each 1024×1024.
 
 **Layer generator** — `scripts/generate_icon_layers.py` (Pillow). The geometry
@@ -215,9 +243,9 @@ python3 scripts/generate_icon_layers.py --out /tmp/gen [--sheet /tmp/sheet.png]
 `scripts/` directory):
 
 ```bash
-uv run python create_icon.py --output Resources/AppIcon.icon --icon icon.json \
+uv run python create_icon.py --output Design/Thinspace-2.0/Original.icon --icon icon.json \
     --asset capsule.png=/tmp/gen/capsule.png ... --force
-uv run python validate_icon.py Resources/AppIcon.icon
+uv run python validate_icon.py Design/Thinspace-2.0/Original.icon
 ```
 
 **Ground truth** — the schema cannot model everything Icon Composer enforces,
@@ -225,7 +253,7 @@ and `ictool` ignores unknown keys, so always do both: validate, then render.
 
 ```bash
 ICTOOL="/Applications/Icon Composer.app/Contents/Executables/ictool"
-"$ICTOOL" Resources/AppIcon.icon --export-image --output-file /tmp/icon.png \
+"$ICTOOL" Design/Thinspace-2.0/Original.icon --export-image --output-file /tmp/icon.png \
     --platform macOS --rendition Dark --width 512 --height 512 --scale 1 \
     --design-generation 27
 ```

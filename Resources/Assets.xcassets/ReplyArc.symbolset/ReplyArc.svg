@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="3300" height="2200" viewBox="0 0 3300 2200">
+  <g id="Guides">
+    <line id="Baseline-S" x1="0" x2="3300" y1="1136" y2="1136" stroke="#27AAE1" stroke-width=".5"/>
+    <line id="Capline-S" x1="0" x2="3300" y1="1066" y2="1066" stroke="#27AAE1" stroke-width=".5"/>
+    <line id="Baseline-L" x1="0" x2="3300" y1="1976" y2="1976" stroke="#27AAE1" stroke-width=".5"/>
+    <line id="Capline-L" x1="0" x2="3300" y1="1906" y2="1906" stroke="#27AAE1" stroke-width=".5"/>
+    <line id="Baseline-M" x1="0" x2="3300" y1="1556" y2="1556" stroke="#27AAE1" stroke-width=".5"/>
+    <line id="Capline-M" x1="0" x2="3300" y1="1486" y2="1486" stroke="#27AAE1" stroke-width=".5"/>
+    <line id="left-margin-Regular-M" x1="1400" x2="1400" y1="1440" y2="1600" stroke="#27AAE1" stroke-width=".5"/>
+    <line id="right-margin-Regular-M" x1="1500" x2="1500" y1="1440" y2="1600" stroke="#27AAE1" stroke-width=".5"/>
+  </g>
+  <g id="Symbols">
+    <g id="Regular-M" transform="matrix(1 0 0 1 1400 1556)">
+      <path class="monochrome-0 hierarchical-0:secondary" d="M 100 -35 A 50 50 0 1 1 0 -35 A 50 50 0 1 1 100 -35 Z M 86 -35 A 36 36 0 1 0 14 -35 A 36 36 0 1 0 86 -35 Z"/>
+      <!-- Split at the extrema so the symbol rotates around the track center.
+           The two round caps bring the visible sweep to 240 degrees. -->
+      <path class="monochrome-1 hierarchical-1:primary" d="M 95.54538 -14.36949 A 50 50 0 0 1 50 15 A 50 50 0 0 1 0 -35 A 50 50 0 0 1 29.36949 -80.54538 A 7 7 0 0 1 35.14603 -67.79268 A 36 36 0 0 0 14 -35 A 36 36 0 0 0 50 1 A 36 36 0 0 0 82.79268 -20.14603 A 7 7 0 0 1 95.54538 -14.36949 Z"/>
+    </g>
+  </g>
+</svg>

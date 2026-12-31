@@ -420,15 +420,17 @@ final class BrowserWebViewContainer: NSView {
 
     override func layout() {
         super.layout()
-        if webView.superview === self {
+        if webView.superview === self, webView.frame != bounds {
             webView.frame = bounds
         }
     }
 
     private func attachWebView() {
         guard let webViewModel else { return }
+        let attached = webView.superview === self
+        if attached && webViewModel.isHostOwner(self) { return }
         webViewModel.claimHost(self)
-        guard webView.superview !== self else { return }
+        guard !attached else { return }
         cancelActiveDialog()
         webView.removeFromSuperview()
         webView.frame = bounds

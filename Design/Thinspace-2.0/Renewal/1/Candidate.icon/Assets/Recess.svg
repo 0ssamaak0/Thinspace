@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="recess" x1="0" y1="0.47" x2="1" y2="0.48">
+      <stop offset="0.0" stop-color="#040519"/>
+      <stop offset="0.24" stop-color="#19105B"/>
+      <stop offset="0.43" stop-color="#281C9C"/>
+      <stop offset="0.58" stop-color="#161348"/>
+      <stop offset="0.78" stop-color="#030913"/>
+      <stop offset="1.0" stop-color="#030612"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#recess)" fill-rule="evenodd" d="M 483.03 294.497 L 589.03 249.503 Q 738.03 186.256 738.03 320.256 L 738.03 532.256 Q 738.03 666.256 589.03 729.503 L 483.03 774.497 Q 334.03 837.744 334.03 703.744 L 334.03 491.744 Q 334.03 357.744 483.03 294.497 Z"/>
+</svg>

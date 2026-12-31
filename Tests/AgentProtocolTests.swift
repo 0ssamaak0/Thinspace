@@ -157,6 +157,66 @@ final class AgentProtocolTests: XCTestCase {
         XCTAssertNotNil(agy.requests.last?["error"])
     }
 
+    func testForkReplaysEarlierTurnsOnlyWhenStartingANewSession() throws {
+        var settings = request(.chatgpt)
+        settings.history = [
+            ChatMessage(role: .user, text: "Earlier question"),
+            ChatMessage(role: .assistant, text: "Earlier answer"),
+            ChatMessage(role: .assistant, text: "Failed reply", isError: true)
+        ]
+        let expected = "user: Earlier question\n\nassistant: Earlier answer\n\nCurrent message:\nSample prompt"
+        let codex = try Conversation(settings, workspace)
+        try codex.feed(["id": 1])
+        XCTAssertEqual(codex.method, "thread/start")
+        XCTAssertNil(codex.params["threadId"])
+        try codex.feed(["id": 2, "result": ["thread": ["id": "fork"]]])
+        let input = try XCTUnwrap(codex.params["input"] as? [AgentJSON])
+        XCTAssertTrue(try XCTUnwrap(input.first?["text"] as? String).hasSuffix(expected))
+
+        settings.provider = .claude
+        let claude = try Conversation(settings, workspace)
+        XCTAssertFalse(claude.turn.arguments.contains("--resume"))
+        XCTAssertFalse(claude.turn.arguments.contains("--no-session-persistence"))
+        let message = try XCTUnwrap(claude.turn.initialMessage["message"] as? AgentJSON)
+        let blocks = try XCTUnwrap(message["content"] as? [AgentJSON])
+        XCTAssertTrue(try XCTUnwrap(blocks.last?["text"] as? String).hasSuffix(expected))
+
+        settings.provider = .gemini
+        let agy = try Conversation(settings, workspace)
+        try agy.feed(["id": 1])
+        XCTAssertEqual(agy.method, "session/new")
+        XCTAssertNil(agy.params["sessionId"])
+        try agy.feed(["id": 2, "result": ["sessionId": "fork"]])
+        try agy.feed(["id": 3])
+        let prompt = try XCTUnwrap(agy.params["prompt"] as? [AgentJSON])
+        let text = try XCTUnwrap(prompt.first?["text"] as? String)
+        XCTAssertTrue(text.contains(NativeWorkspace.replyFormat))
+        XCTAssertTrue(text.hasSuffix(expected))
+
+        settings.session = "fork"
+        XCTAssertFalse(try AgentInput(settings).text.contains("Earlier question"))
+    }
+
+    func testReplayIsBoundedSeparatelyFromCurrentMessageAndDocumentGrants() throws {
+        let note = try makeNote()
+        let document = try AgentDocument(url: note)
+        var settings = request(.chatgpt)
+        settings.history = [ChatMessage(role: .user, text: "Oldest", attachments: [note], documents: [document])]
+        settings.history += (1...19).map { ChatMessage(role: .user, text: "Question \($0)") }
+        settings.history.append(ChatMessage(role: .assistant, text: String(repeating: "界", count: 60_000)))
+        settings.text = String(repeating: "é", count: AgentInput.maxText)
+        let input = try AgentInput(settings)
+        XCTAssertFalse(input.text.contains("Oldest"))
+        XCTAssertTrue(input.text.contains("assistant: 界"))
+        XCTAssertLessThanOrEqual(input.text.filter { $0 == "界" }.count, 50_000)
+        XCTAssertTrue(input.text.contains(settings.text))
+        XCTAssertEqual(input.reader?.files, [document])
+        settings.temporary = true
+        XCTAssertNil(try AgentInput(settings).reader)
+        settings.text += "!"
+        XCTAssertThrowsError(try AgentInput(settings))
+    }
+
     func testTemporaryTurnsDoNotResumeOrEmitSavedSessionIDs() throws {
         let sample = "some earlier message"
         var settings = request(.chatgpt, temporary: true, session: "unrelated")
@@ -318,12 +378,15 @@ final class AgentProtocolTests: XCTestCase {
         let document = try AgentDocument(url: note)
         let invalid = [
             ChatMessage(role: .user, text: note.path, attachments: [note]), // Pre-reader history.
+            ChatMessage(role: .user, text: "", attachments: [note], documents: [document], isError: true),
             ChatMessage(role: .user, text: "", attachments: [other], documents: [document]),
             ChatMessage(role: .assistant, text: "", attachments: [note], documents: [document])
         ]
-        var followUp = request(.chatgpt, session: "prior")
+        var followUp = request(.chatgpt)
         followUp.text = "Read \(note.path)"
         followUp.history = try JSONDecoder().decode([ChatMessage].self, from: JSONEncoder().encode(invalid))
+        XCTAssertNil(try AgentInput(followUp).reader)
+        followUp.session = "prior"
         XCTAssertNil(try AgentInput(followUp).reader)
 
         followUp.history.append(ChatMessage(role: .user, text: "", attachments: [note], documents: [document]))

@@ -8,19 +8,23 @@ import SwiftUI
 struct SplitAttachments: View {
     let composer: NativeComposer
     let presented: Bool
+    let temporaryStyle: PrivateChatStyle.Composer?
     @State private var editingQuote = false
+    @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
         HStack(spacing: 6) {
             if composer.files.count > 1 {
                 Label("\(composer.files.count)", systemImage: "paperclip")
                     .font(.callout.monospacedDigit())
+                    .fixedSize()
                     .accessibilityLabel("\(composer.files.count) files attached")
+                    .help("Scroll horizontally or hold Shift while scrolling to review attachments")
             }
             ScrollViewReader { reader in
-                chips.onChange(of: composer.files) { before, after in
-                    // Reveal additions even when the row was already full.
-                    if after.count > before.count, let last = after.last {
+                chips.onChange(of: composer.files, initial: true) { before, after in
+                    // The row may first appear with an entire batch already attached.
+                    if after.count >= before.count, let last = after.last {
                         reader.scrollTo(last, anchor: .trailing)
                     }
                 }
@@ -36,13 +40,16 @@ struct SplitAttachments: View {
         return ScrollView(.horizontal) {
             HStack(spacing: 6) {
                 if let quote = composer.quote {
+                    let preview = quote.prefix(160).split(whereSeparator: \.isWhitespace).joined(separator: " ")
                     chip(remove: "Remove selection", action: { composer.replaceQuote(nil) }) {
                         Button { editingQuote = true } label: {
-                            Label(String(quote.prefix(160)).replacingOccurrences(of: "\n", with: " "),
-                                  systemImage: "quote.opening")
+                            Label(preview.isEmpty ? "Selected text" : preview, systemImage: "quote.opening")
+                                .frame(height: 26)
+                                .contentShape(Rectangle())
                         }
                         .help("Review and edit selection")
-                        .accessibilityHint("Review and edit selection")
+                        .accessibilityLabel("Edit selected text")
+                        .accessibilityValue(Text(verbatim: preview))
                         .popover(isPresented: $editingQuote) {
                             QuoteEditor(text: quote) { value in
                                 if composer.draftRevision == revision, composer.quote == quote {
@@ -50,6 +57,7 @@ struct SplitAttachments: View {
                                 }
                                 editingQuote = false
                             }
+                            .composerPopover(temporaryStyle)
                         }
                     }
                 }
@@ -61,29 +69,50 @@ struct SplitAttachments: View {
                     }
                 }
             }
+            .font(.callout)
             .buttonStyle(.plain)
         }
         .scrollIndicators(.hidden)
+        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
     }
 
     private func chip(
         remove: String, action: @escaping () -> Void, @ViewBuilder label: () -> some View
     ) -> some View {
-        HStack(spacing: 4) {
-            label().lineLimit(1).frame(maxWidth: 196)
-            Button(action: action) {
-                Image(systemName: "xmark")
-                    .font(.system(size: 11, weight: .medium))
-                    .frame(width: 26, height: 26)
-                    .contentShape(Circle())
-            }
-            .accessibilityLabel(remove)
-            .help(remove)
+        let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
+        return HStack(spacing: 4) {
+            label().lineLimit(1).frame(maxWidth: 168)
+            RemoveAttachmentButton(title: remove, action: action)
         }
         .padding(.leading, 9)
         .padding(.trailing, 3)
         .frame(height: 31)
-        .background(.primary.opacity(0.08), in: .rect(cornerRadius: 11))
+        .background(.primary.opacity(0.08), in: shape)
+        .overlay {
+            if contrast == .increased {
+                shape.strokeBorder(.primary.opacity(0.65)).allowsHitTesting(false)
+            }
+        }
+    }
+}
+
+private struct RemoveAttachmentButton: View {
+    let title: String
+    let action: () -> Void
+    @State private var hovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "xmark")
+                .font(.system(size: 11, weight: .medium))
+                .frame(width: 20, height: 20)
+                .background(.primary.opacity(hovered ? 0.14 : 0), in: Circle())
+                .frame(width: 26, height: 26)
+                .contentShape(Rectangle())
+        }
+        .onHover { hovered = $0 }
+        .accessibilityLabel(title)
+        .help(title)
     }
 }
 

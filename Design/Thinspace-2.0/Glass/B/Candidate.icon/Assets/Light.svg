@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <radialGradient id="lumen">
+      <stop offset="0" stop-color="#0aff99"/>
+      <stop offset=".4" stop-color="#00ff90" stop-opacity=".68"/>
+      <stop offset="1" stop-color="#00ee99" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <ellipse cx="512" cy="512" rx="120" ry="138" fill="url(#lumen)"/>
+</svg>

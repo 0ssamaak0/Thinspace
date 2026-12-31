@@ -7,16 +7,38 @@
 
 import SwiftUI
 
+// Keep a stable action identity for the lifetime of the panel.
+private final class ChatBarExpansion {
+    let perform: () -> Void
+
+    init(_ perform: @escaping () -> Void) { self.perform = perform }
+}
+
+private extension EnvironmentValues {
+    @Entry var expandNativeChatBar: ChatBarExpansion? = nil
+}
+
 /// An invisible drag region that initiates window dragging on mouseDown
 struct WindowDragView: NSViewRepresentable {
+    @Environment(\.expandNativeChatBar) private var expand
+
     func makeNSView(context: Context) -> WindowDragNSView {
         WindowDragNSView()
     }
 
-    func updateNSView(_ nsView: WindowDragNSView, context: Context) {}
+    func updateNSView(_ nsView: WindowDragNSView, context: Context) {
+        nsView.onDoubleClick = expand?.perform
+    }
 }
 
 class WindowDragNSView: NSView {
+    var onDoubleClick: (() -> Void)? {
+        didSet {
+            guard (oldValue == nil) != (onDoubleClick == nil) else { return }
+            toolTip = onDoubleClick == nil ? nil : "Drag to move. Double-click to open in the main window."
+        }
+    }
+
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         setupTrackingArea()
@@ -45,6 +67,10 @@ class WindowDragNSView: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
+        if event.clickCount == 2, let onDoubleClick {
+            onDoubleClick()
+            return
+        }
         NSCursor.closedHand.set()
         window?.performDrag(with: event)
     }
@@ -76,19 +102,24 @@ enum ChatBarSession {
         }
     }
     var isPrivate: Bool { composer?.isTemporary ?? browser?.isInPrivateChat ?? false }
+    // Websites have a complete panel even before the first turn. The floating
+    // composer grows a header only once it has a conversation to display.
+    var showsExpandButton: Bool { composer?.hasConversation ?? true }
 }
 
 struct ChatBarView: View {
     let session: ChatBarSession
     private var native: NativeComposer? { session.composer }
-    let onExpandToMain: () -> Void
+    private let expansion: ChatBarExpansion
+    private var onExpandToMain: () -> Void { expansion.perform }
     let onComposerLayout: (CGFloat?) -> Void
-    @State private var hovering = false
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
 
-    private var standalone: Bool { native?.hasConversation == false }
-
-    private var showWindowControls: Bool {
-        (native?.presented ?? true) && (!standalone || hovering) && native?.isDropTargeted != true
+    init(session: ChatBarSession, onExpandToMain: @escaping () -> Void, onComposerLayout: @escaping (CGFloat?) -> Void) {
+        self.session = session
+        self.expansion = ChatBarExpansion(onExpandToMain)
+        self.onComposerLayout = onComposerLayout
     }
 
     var body: some View {
@@ -97,67 +128,72 @@ struct ChatBarView: View {
                 switch session {
                 case .native(let composer):
                     NativeChatSurface(composer: composer, compact: true) { onComposerLayout($0) }
+                        .accessibilityActions {
+                            if !session.showsExpandButton {
+                                Button("Open in Main Window", action: onExpandToMain)
+                            }
+                        }
+                        .background {
+                            // Leave the launcher gaps clear and the provider-tinted glass rim exposed.
+                            if composer.hasConversation {
+                                Color(nsColor: .windowBackgroundColor)
+                                    .opacity(reduceTransparency || contrast == .increased ? 1 : 0.72)
+                                    .allowsHitTesting(false)
+                            }
+                        }
                 case .web(let browser):
                     BrowserSurface(model: browser, compact: true)
                 }
             }
-            .onChange(of: standalone, initial: true) { onComposerLayout(nil) }
+            .onChange(of: native?.hasConversation, initial: true) { onComposerLayout(nil) }
             .onChange(of: native?.isTemporary) { onComposerLayout(nil) }
-            .onChange(of: native?.pickerOpen) { onComposerLayout(nil) }
             .onChange(of: session.browser?.isInConversation) { onComposerLayout(nil) }
 
-            // Expand button
-            Button(action: onExpandToMain) {
-                Image(systemName: "arrow.up.left.and.arrow.down.right")
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 34, height: 34)
-                    .glassEffect(.regular.interactive(), in: .circle)
-                    .contentShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Open in Main Window")
-            .help("Open in Main Window")
-            .padding(standalone ? 6 : 16)
-            .allowsHitTesting(showWindowControls)
-            .opacity(showWindowControls ? 1 : 0)
-            .animation(.easeOut(duration: 0.13), value: showWindowControls)
+            if let browser = session.browser {
+                expandButton.padding(16)
 
-            // Leave provider-owned controls at either side interactive.
-            VStack {
-                HStack {
-                    Spacer().frame(width: standalone ? 0 : Constants.dragRegionLeading)
+                WindowDragView()
+                    .frame(height: Constants.dragRegionHeight)
+                    .padding(.leading, Constants.dragRegionLeading)
+                    .padding(.trailing, Constants.dragRegionTrailing)
+                    .padding(.top, browser.privateChatStatus == .inactive ? 16 : 32)
+                    .help("Move Chat Bar")
+            } else if session.showsExpandButton {
+                // Keep the AppKit drag surface out of the button's hit area.
+                HStack(spacing: 9) {
                     WindowDragView()
-                        .frame(maxWidth: standalone ? 38 : .infinity,
-                               maxHeight: Constants.dragRegionHeight)
-                        .overlay {
-                            if standalone {
-                                Image(systemName: "circle.grid.2x2.fill")
-                                    .font(.system(size: 12))
-                                    .frame(width: 32, height: 32)
-                                    .glassEffect(in: .circle)
-                                    .allowsHitTesting(false)
-                            }
-                        }
-                        .help("Move Chat Bar")
-                    Spacer()
-                        .frame(width: standalone ? nil : Constants.dragRegionTrailing)
+                        .frame(maxWidth: .infinity)
+                        .accessibilityHidden(true)
+                    expandButton
                 }
-                .padding(.top, standalone ? 4 :
-                         (native != nil || session.browser?.privateChatStatus == .inactive ? Constants.dragRegionTopPadding : 32))
-                Spacer()
+                .frame(height: Constants.dragRegionHeight)
+                .padding(.top, 7)
+                .padding(.trailing, 9)
             }
-            .allowsHitTesting(showWindowControls)
-            .opacity(showWindowControls ? 1 : 0)
-            .animation(.easeOut(duration: 0.13), value: showWindowControls)
         }
-        .onHover { hovering = $0 }
+        // Share the action with the heading and the blank space beside the picker.
+        .environment(\.expandNativeChatBar, native == nil ? nil : expansion)
+    }
+
+    private var expandButton: some View {
+        Button(action: onExpandToMain) {
+            Image(systemName: "arrow.up.left.and.arrow.down.right")
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(.secondary)
+                .frame(width: Constants.expandSize, height: Constants.expandSize)
+                .glassEffect(.regular.interactive(), in: .circle)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("ChatBarExpandButton")
+        .accessibilityLabel("Open in Main Window")
+        .help("Open in Main Window")
     }
 
     private enum Constants {
+        static let expandSize: CGFloat = 34
         static let dragRegionLeading: CGFloat = 80
         static let dragRegionTrailing: CGFloat = 160
         static let dragRegionHeight: CGFloat = 38
-        static let dragRegionTopPadding: CGFloat = 16
     }
 }

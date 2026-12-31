@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <radialGradient id="lumen">
+      <stop stop-color="#ffc1cc"/>
+      <stop offset="0.37" stop-color="#ffc1cc" stop-opacity="0.60"/>
+      <stop offset="0.66" stop-color="#ffc1cc" stop-opacity="0.16"/>
+      <stop offset="1" stop-color="#ffc1cc" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <path fill="url(#lumen)" d="M 241 37 H 559 V 1011 H 241 Z"/>
+</svg>

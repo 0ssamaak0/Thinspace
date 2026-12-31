@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Prism • Thinspace</title>
+<style>
+:root { color-scheme: dark; font: 500 14px -apple-system, system-ui, sans-serif; color: #eef6ff; background: #02051b; }
+* { box-sizing: border-box }
+body { margin: 0; height: 100dvh; display: grid; grid-template-rows: minmax(0, 1fr) auto; overflow: hidden }
+canvas { width: 100%; height: 100%; display: block; min-height: 0; }
+.controls { display: flex; align-items: center; justify-self: center; gap: clamp(8px,2.4vw,16px);
+  width: min(94vw,540px); padding: 8px 16px 8px 9px; margin: 0 0 max(12px,4vh);
+  border-radius: 40px; border: 1px solid #acdbff38; box-shadow: inset 0 1px #e9f4ff11;
+  background: linear-gradient(168deg, #aacdff20, #84a1ff12); }
+button { width: 32px; height: 32px; color: white; border-radius: 50%; border: 1px solid #b5c5ff77;
+  background: linear-gradient(150deg,#429dff,#4b54e4); display: grid; place-items: center; cursor: pointer; }
+button:hover { filter: brightness(1.15) }
+button:focus-visible, input:focus-visible { outline: 2px solid #9af4ff; outline-offset: 3px }
+input { flex: 1; min-width: 20px; appearance: none; height: 5px; background: linear-gradient(90deg, #4969f1,#73e1ff 50%,#aa88ff); border-radius: 100px; cursor: ew-resize; }
+input::-webkit-slider-thumb { appearance: none; width: 18px; height: 18px; border-radius: 50%; background: #fff; box-shadow: 0 0 6px #8df9ffbf, 0 3px 4px #01041688; }
+output { min-width: 3.2em; text-align: right; font-variant-numeric: tabular-nums; color: #d3ecff; }
+button svg { width: 14px; fill: currentColor }
+button[aria-pressed=false] #pause, button[aria-pressed=true] #play { display:none }
+@media (min-height: 440px) { :root { font-size: 17px } .controls { margin-bottom: 7vh; padding: 12px 24px 12px 12px; width: min(85vw,660px) } button{height:42px;width:42px} }
+@media (max-width:340px) { label {display:none} }
+</style>
+</head>
+<body>
+<canvas aria-label="White light enters a glass prism and spreads into a spectrum. The separation of colors has been exaggerated for visibility." role="img"></canvas>
+<div class="controls">
+  <button type="button" aria-label="Auto rotate" aria-pressed="false" title="Auto rotate">
+    <svg viewBox="0 0 16 16" aria-hidden="true"><path id="play" d="M3 2Q3 .6 4.5 1.4L15 7.3Q16.2 8 15 8.7L4.5 14.6Q3 15.4 3 14Z"/><path id="pause" d="M2 2H6V14H2ZM10 2H14V14H10Z"/></svg>
+  </button>
+  <label for="rotation">Rotation</label>
+  <input id="rotation" aria-label="Prism rotation in degrees" type="range" min="-18" max="18" step="0.1" value="-8">
+  <output for="rotation">−8°</output>
+</div>
+<script>
+const canvas = document.querySelector("canvas");
+const ctx = canvas.getContext("2d");
+const range = document.querySelector("input");
+const label = document.querySelector("output");
+const toggle = document.querySelector("button");
+const radians = Math.PI/180, half = 25*radians, incoming = 24*radians;
+let w, h, start = 0, phase = 0, rotating = false, frame;
+function stroke(points, color, width=1, closed=false, fill=null) {
+  ctx.beginPath();
+  points.forEach(([x,y],i) => i ? ctx.lineTo(x,y) : ctx.moveTo(x,y));
+  if (closed) ctx.closePath();
+  if (fill) { ctx.fillStyle = fill; ctx.fill(); }
+  if (width > 0) { ctx.lineWidth = width; ctx.strokeStyle = color; ctx.stroke(); }
+}
+function gradient(a,b,colors) {
+  const p = ctx.createLinearGradient(...a,...b);
+  colors.forEach((v,i)=>p.addColorStop(i/(colors.length-1),v));
+  return p;
+}
+function glow(x,y,r,color) {
+  const light=ctx.createRadialGradient(x,y,0,x,y,r);
+  light.addColorStop(0,color); light.addColorStop(1,"transparent");
+  ctx.fillStyle=light;ctx.fillRect(x-r,y-r,2*r,2*r);
+}
+function draw(degrees) {
+  const a = degrees*radians, s=Math.sin(a), c=Math.cos(a);
+  const height=Math.min(h*0.68, w*0.34), size=height/164;
+  const x=w*0.408, y=h*0.545, depth=height*0.193;
+  const project=(u,v)=>[x+height*(u*c-v*s),y-height*(u*s+v*c)];
+  const rear=([i,j])=>[i+depth,j-depth*0.44];
+  const extent=Math.tan(half);
+  const A=project(0,0.6), B=project(-extent,-0.4), C=project(extent,-0.4);
+  const [D,E,F]=[A,B,C].map(rear);
+  const t=0.54, entry=project(-extent*t,0.6-t);
+  const source=[-2,entry[1]+(entry[0]+2)*Math.tan(incoming)];
+  const pos = n => {
+    // Snell's law at each face. Dispersion is amplified to fill the display.
+    const inner = Math.asin(Math.sin(incoming+half-a)/n);
+    const slope = Math.tan(inner-half);
+    const exitDepth=t*(1-slope*extent)/(1+slope*extent);
+    const exit=project(extent*exitDepth,0.6-exitDepth);
+    const outgoing = half+a+Math.asin(n*Math.sin(inner-2*half));
+    return [exit,[w+2,exit[1]-(w+2-exit[0])*Math.tan(outgoing)]];
+  };
+  ctx.globalCompositeOperation="source-over"; ctx.fillStyle="#02051b";ctx.fillRect(0,0,w,h);
+  glow(x,y,1.3*height,"#1746b7a0");
+  glow(w*.73,h*.6,w*.34,"#19238e75");
+  const z=Math.max(0.65,size);
+  ctx.lineJoin="round";
+  const glass=(points,from,to,colors,opacity=0.8)=>{
+    stroke(points,"#9edbff44",3.4*z,true);
+    ctx.globalAlpha=opacity;
+    stroke(points,gradient(A,C,["#f0fcff","#4982e8","#abceff"]),0.95*z,true,gradient(from,to,colors));
+    ctx.globalAlpha=1;
+  };
+  glass([D,E,F],D,E,["#9cb7ff5f","#415ac210","#92ceff82"]);
+  glass([A,B,E,D],A,E,["#e6fbffab","#2798e077","#e5faff24","#0d398833"]);
+  glass([B,C,F,E],E,C,["#85d5ff58","#232cd2b0","#5a64ff2f","#d1f6ff99"]);
+  glass([A,D,F,C],A,F,["#d2faffdd","#567ff84d","#183bd7ac","#87ffff94"]);
+  stroke([A,F],"#a4deff30",z*0.75);
+  const steps=90;
+  ctx.globalCompositeOperation="lighter";
+  let before;
+  for(let i=0;i<=steps;i++) {
+    const n=i/steps, ray=pos(1.362+n*.276);
+    const hue=279*n;
+    if(before){
+      const [p,q]=ray;
+      const col="hsla("+hue+",100%,57%,";
+      stroke([before[0],before[1],q,p],col+"0.11)",0.86,true,gradient(p,q,[col+"0.86)",col+"0.59)",col+"0.14)"]));
+      stroke([entry,before[0],p],col+"0.06)",0.65*z,true,col+"0.39)");
+    }
+    before=ray;
+  }
+  ctx.globalCompositeOperation="source-over";
+  glass([A,B,C],B,C,["#abd3ff65","#579fff13","#1e185928","#ffffff22","#88cfff4e"],0.96);
+  stroke([B,A,C],"#b8e4ffbd",1.3*z);
+  stroke([A,D,F],"#cce8ffea",1.15*z);
+  stroke([B,C],"#b0e9ffe8",1.4*z);
+  stroke([B,E],"#e6feffbd",1.05*z);
+  ctx.globalCompositeOperation="lighter";
+  const mid=pos(1.5)[0];
+  for (const [width,alpha] of [[22,.045],[10,.13],[4,.34],[1.8,.97]]) {
+    stroke([source,entry],"rgba(154,212,255,"+alpha+")",z*width);
+    stroke([entry,mid],"rgba(202,225,255,"+alpha*.5+")",z*width*.7);
+  }
+  for(const [spot,r] of [[entry,39],[mid,29],[A,15],[F,10],[B,9]]) {
+    glow(...spot,r*z,"#74bcff9e");
+    glow(...spot,r*z*.27,"#eefcffc5");
+  }
+  ctx.globalCompositeOperation="source-over";
+  label.value=Math.round(degrees).toString().replace("-","−")+"°";
+}
+function resize(){
+  w=canvas.clientWidth;h=canvas.clientHeight;
+  if (!w || !h) return;
+  const dpr=Math.min(2,window.devicePixelRatio || 1);
+  canvas.width=Math.round(w*dpr); canvas.height=Math.round(h*dpr);
+  ctx.setTransform(dpr,0,0,dpr,0,0);
+  draw(+range.value);
+}
+function move(t) {
+  if(!rotating) return;
+  const value=17.98*Math.sin(phase+(t-start)*1.33/1000);
+  range.value=value;
+  draw(value);
+  frame=requestAnimationFrame(move);
+}
+function play(on){
+  rotating=on;toggle.setAttribute("aria-pressed",String(on));
+  cancelAnimationFrame(frame);
+  if(!on) return;
+  phase=Math.asin(Math.max(-1,Math.min(1,+range.value/17.98)));
+  start=performance.now(); frame=requestAnimationFrame(move);
+}
+range.addEventListener("input",()=>{play(false);draw(+range.value)});
+range.addEventListener("pointerdown",()=>play(false));
+toggle.addEventListener("click",()=>play(!rotating));
+new ResizeObserver(resize).observe(canvas);
+resize();
+</script>
+</body>
+</html>

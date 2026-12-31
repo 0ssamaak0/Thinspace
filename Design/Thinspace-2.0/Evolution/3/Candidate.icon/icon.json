@@ -1,0 +1,211 @@
+{
+  "supported-platforms": {
+    "squares": "shared"
+  },
+  "groups": [
+    {
+      "layers": [
+        {
+          "name": "Caret",
+          "image-name": "Caret.svg",
+          "glass": true,
+          "fill-specializations": [
+            {
+              "value": {
+                "solid": "extended-srgb:1.00000,1.00000,1.00000,1.00000"
+              }
+            },
+            {
+              "appearance": "dark",
+              "value": {
+                "solid": "extended-srgb:1.00000,1.00000,1.00000,1.00000"
+              }
+            },
+            {
+              "appearance": "tinted",
+              "value": {
+                "solid": "extended-srgb:1.00000,1.00000,1.00000,1.00000"
+              }
+            }
+          ]
+        }
+      ],
+      "name": "Caret",
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.68
+      },
+      "lighting": "combined",
+      "specular": true,
+      "translucency-specializations": [
+        {
+          "value": {
+            "enabled": true,
+            "value": 0.17
+          }
+        },
+        {
+          "appearance": "dark",
+          "value": {
+            "enabled": true,
+            "value": 0.04
+          }
+        }
+      ],
+      "refractivity": {
+        "enabled": true,
+        "depth": 0.34,
+        "strength": 0.24
+      },
+      "blur-material": 0.25
+    },
+    {
+      "layers": [
+        {
+          "name": "Prompt",
+          "image-name": "Prompt.svg",
+          "glass": true,
+          "fill-specializations": [
+            {
+              "value": {
+                "solid": "extended-srgb:1.00000,1.00000,1.00000,1.00000"
+              }
+            },
+            {
+              "appearance": "dark",
+              "value": {
+                "linear-gradient": [
+                  "extended-srgb:0.68235,0.97647,1.00000,1.00000",
+                  "extended-srgb:0.07059,0.41961,1.00000,1.00000"
+                ],
+                "orientation": {
+                  "start": {
+                    "x": 0.43,
+                    "y": 0.03
+                  },
+                  "stop": {
+                    "x": 0.52,
+                    "y": 0.98
+                  }
+                }
+              }
+            },
+            {
+              "appearance": "tinted",
+              "value": {
+                "solid": "extended-srgb:1.00000,1.00000,1.00000,1.00000"
+              }
+            }
+          ]
+        },
+        {
+          "name": "Reply",
+          "image-name": "Reply.svg",
+          "glass": true,
+          "fill-specializations": [
+            {
+              "value": {
+                "solid": "extended-srgb:1.00000,1.00000,1.00000,1.00000"
+              }
+            },
+            {
+              "appearance": "dark",
+              "value": {
+                "linear-gradient": [
+                  "extended-srgb:0.68235,0.97647,1.00000,1.00000",
+                  "extended-srgb:0.07059,0.41961,1.00000,1.00000"
+                ],
+                "orientation": {
+                  "start": {
+                    "x": 0.43,
+                    "y": 0.03
+                  },
+                  "stop": {
+                    "x": 0.52,
+                    "y": 0.98
+                  }
+                }
+              }
+            },
+            {
+              "appearance": "tinted",
+              "value": {
+                "solid": "extended-srgb:1.00000,1.00000,1.00000,1.00000"
+              }
+            }
+          ]
+        }
+      ],
+      "name": "Chat Bar",
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.78
+      },
+      "lighting": "combined",
+      "specular": true,
+      "translucency-specializations": [
+        {
+          "value": {
+            "enabled": true,
+            "value": 0.23
+          }
+        },
+        {
+          "appearance": "dark",
+          "value": {
+            "enabled": true,
+            "value": 0.17
+          }
+        }
+      ],
+      "refractivity": {
+        "enabled": true,
+        "depth": 0.34,
+        "strength": 0.33
+      },
+      "blur-material": 0.25
+    }
+  ],
+  "fill-specializations": [
+    {
+      "value": {
+        "linear-gradient": [
+          "extended-srgb:0.04314,0.66275,1.00000,1.00000",
+          "extended-srgb:0.06275,0.20000,0.85490,1.00000"
+        ],
+        "orientation": {
+          "start": {
+            "x": 0.31,
+            "y": 0.1
+          },
+          "stop": {
+            "x": 0.65,
+            "y": 0.9
+          }
+        }
+      }
+    },
+    {
+      "appearance": "dark",
+      "value": {
+        "linear-gradient": [
+          "extended-srgb:0.01961,0.08235,0.21176,1.00000",
+          "extended-srgb:0.00392,0.00784,0.09412,1.00000"
+        ],
+        "orientation": {
+          "start": {
+            "x": 0.5,
+            "y": 0.08
+          },
+          "stop": {
+            "x": 0.5,
+            "y": 0.92
+          }
+        }
+      }
+    }
+  ],
+  "features": [
+    "refractivity"
+  ]
+}

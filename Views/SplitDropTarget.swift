@@ -19,7 +19,7 @@ private struct SplitDropSurface<Content: View>: NSViewRepresentable {
     func makeNSView(context: Context) -> Host {
         let host = Host(rootView: content)
         host.sizingOptions = []
-        host.registerForDraggedTypes(SplitDropPart.attachmentTypes + [.string])
+        host.registerForDraggedTypes(SplitDropPart.dropTypes)
         return host
     }
 
@@ -54,8 +54,13 @@ private struct SplitDropSurface<Content: View>: NSViewRepresentable {
             drop.perform(sender, composer: composer, enabled: enabled)
         }
 
-        override func draggingExited(_ sender: NSDraggingInfo?) { drop.end(composer) }
-        override func draggingEnded(_ sender: NSDraggingInfo) { drop.end(composer) }
+        override func draggingExited(_ sender: NSDraggingInfo?) { drop.end() }
+        override func draggingEnded(_ sender: NSDraggingInfo) { drop.end() }
+
+        override func viewWillMove(toWindow newWindow: NSWindow?) {
+            if newWindow == nil { drop.end() }
+            super.viewWillMove(toWindow: newWindow)
+        }
     }
 }
 
@@ -63,20 +68,23 @@ private struct SplitDropSurface<Content: View>: NSViewRepresentable {
 /// surrounding AppKit view both use this state machine and pasteboard decoder.
 @MainActor
 final class SplitDropTarget {
+    private weak var destination: NativeComposer?
     private var revision: Int?
     var active: Bool { revision != nil }
 
     func begin(_ sender: NSDraggingInfo, composer: NativeComposer?, enabled: Bool) -> NSDragOperation {
+        end()
         guard enabled, let composer,
-              sender.draggingPasteboard.availableType(from: SplitDropPart.attachmentTypes + [.string]) != nil else {
+              sender.draggingPasteboard.availableType(from: SplitDropPart.dropTypes) != nil else {
             return []
         }
+        destination = composer
         revision = composer.draftRevision
         return update(sender, composer: composer, enabled: enabled)
     }
 
     func operation(_ sender: NSDraggingInfo, composer: NativeComposer?, enabled: Bool) -> NSDragOperation {
-        guard enabled, let composer, revision == composer.draftRevision else { return [] }
+        guard enabled, let composer, destination === composer, revision == composer.draftRevision else { return [] }
         let allowed = sender.draggingSourceOperationMask
         if allowed.contains(.copy) { return .copy }
         return allowed.contains(.link) ? .link : []
@@ -84,21 +92,26 @@ final class SplitDropTarget {
 
     func update(_ sender: NSDraggingInfo, composer: NativeComposer?, enabled: Bool) -> NSDragOperation {
         let op = operation(sender, composer: composer, enabled: enabled)
-        if composer?.isDropTargeted != !op.isEmpty { composer?.isDropTargeted = !op.isEmpty }
+        if let destination, revision == destination.draftRevision, destination.isDropTargeted != !op.isEmpty {
+            destination.isDropTargeted = !op.isEmpty
+        }
         return op
     }
 
     func perform(_ sender: NSDraggingInfo, composer: NativeComposer?, enabled: Bool,
                  editor: SplitDraftEditor.Editor? = nil) -> Bool {
-        defer { end(composer) }
+        defer { end() }
         guard !operation(sender, composer: composer, enabled: enabled).isEmpty, let composer else { return false }
         return SplitDropPart.insert(from: sender.draggingPasteboard, to: composer, editor: editor)
     }
 
-    func end(_ composer: NativeComposer?) {
+    func end() {
         guard active else { return }
+        if let destination, revision == destination.draftRevision, destination.isDropTargeted {
+            destination.isDropTargeted = false
+        }
+        destination = nil
         revision = nil
-        composer?.isDropTargeted = false
     }
 }
 
@@ -115,6 +128,7 @@ enum SplitDropPart: Sendable {
         NSPasteboard.PasteboardType(UTType.gif.identifier), NSPasteboard.PasteboardType(UTType.webP.identifier),
         NSPasteboard.PasteboardType(UTType.heic.identifier), .tiff
     ]
+    fileprivate static let dropTypes = attachmentTypes + [.string]
 
     static func decode(_ bytes: Data, type: UTType) -> Self? {
         if type.conforms(to: .url) {
@@ -149,7 +163,8 @@ enum SplitDropPart: Sendable {
         // Prefer a local path, then the actual PDF or picture, and only
         // then the source link sometimes supplied by a browser.
         var link: Self?
-        for kind in attachmentTypes + [.string] where item.types.contains(kind) {
+        let offered = item.types
+        for kind in dropTypes where offered.contains(kind) {
             if kind == .string, let link { return link }
             guard let type = UTType(kind.rawValue), let data = item.data(forType: kind),
                   let part = decode(data, type: type) else { continue }
@@ -164,12 +179,23 @@ enum SplitDropPart: Sendable {
                        editor: SplitDraftEditor.Editor? = nil) -> Bool {
         let initialCount = composer.files.count
         let current = editor ?? (NSApp?.keyWindow?.firstResponder as? SplitDraftEditor.Editor)
-        let target = current.flatMap { $0.composer === composer && $0.isEditable && $0.string == composer.text ? $0 : nil }
+        // A newly selected draft can share the previous draft's text while
+        // AppKit still has its selection and undo stack.
+        let target = current.flatMap { editor -> SplitDraftEditor.Editor? in
+            guard editor.composer === composer, editor.draftRevision == composer.draftRevision,
+                  editor.presented, editor.isEditable, editor.string == composer.text else { return nil }
+            return editor
+        }
         let selection = target?.selectedRange() ?? composer.selection
-        let range = Range(selection, in: composer.text)
-        var remaining = AgentInput.maxText - composer.text.count
-        if let range { remaining += composer.text[range].count }
-        if let quote = composer.quote { remaining -= quote.count + 2 }
+        let draft = composer.text
+        let quote = composer.quote
+        let range = Range(selection, in: draft)
+        lazy var remaining: Int = {
+            var budget = AgentInput.maxText - draft.count
+            if let range { budget += draft[range].count }
+            if let quote { budget -= quote.count + 2 }
+            return budget
+        }()
         var text = ""
         var warning: String?
         // Materialize only one pasteboard payload at a time, in drag order.

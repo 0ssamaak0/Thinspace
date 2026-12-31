@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <radialGradient id="light">
+      <stop stop-color="#92fff0"/>
+      <stop offset=".39" stop-color="#92fff0" stop-opacity=".50"/>
+      <stop offset=".68" stop-color="#92fff0" stop-opacity=".12"/>
+      <stop offset=".85" stop-color="#92fff0" stop-opacity=".025"/>
+      <stop offset="1" stop-color="#92fff0" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <path fill="url(#light)" d="M245 0 H565 V1024 H245Z"/>
+</svg>

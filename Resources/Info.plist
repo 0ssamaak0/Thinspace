@@ -4,6 +4,21 @@
 <dict>
 	<key>CFBundleDisplayName</key>
 	<string>Thinspace</string>
+	<key>NSSupportsLiveActivities</key>
+	<true/>
+	<key>ThinspaceReplyScheme</key>
+	<string>thinspace$(THINSPACE_VARIANT_SUFFIX)</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>$(PRODUCT_BUNDLE_IDENTIFIER).reply</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>thinspace$(THINSPACE_VARIANT_SUFFIX)</string>
+			</array>
+		</dict>
+	</array>
 	<key>NSCameraUsageDescription</key>
 	<string>Thinspace uses camera access when a provider requests video or image capture.</string>
 	<key>NSMicrophoneUsageDescription</key>

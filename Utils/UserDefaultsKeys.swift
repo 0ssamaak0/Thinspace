@@ -11,9 +11,12 @@ import AppKit
 /// The active provider is deliberately absent: it is owned by
 /// `LLMProvider.defaultsKey` so the key has a single definition.
 enum UserDefaultsKeys: String {
+    case hasSeenWelcome20
+    case nativePanelWidth
     case panelWidth
     case panelHeight
     case pageZoom
+    case nativeTextSize
     case hideWindowAtLaunch
     case hideDockIcon
     case appTheme
@@ -24,6 +27,7 @@ enum UserDefaultsKeys: String {
     case captureSelectedText
     /// Stored positively; a missing key means the icon is shown.
     case showMenuBarIcon
+    case nativeLiveActivities
 }
 
 enum AppTheme: String, CaseIterable {

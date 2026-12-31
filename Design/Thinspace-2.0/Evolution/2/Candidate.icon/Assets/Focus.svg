@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <radialGradient id="east" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate(395 493) scale(487 226)">
+      <stop offset="0" stop-color="#FEFFFC" stop-opacity="1"/>
+      <stop offset="0.29" stop-color="#90FFF0" stop-opacity="1"/>
+      <stop offset="0.63" stop-color="#0CCCDC" stop-opacity="1"/>
+      <stop offset="0.84" stop-color="#1467F3" stop-opacity="1"/>
+      <stop offset="1" stop-color="#0631C3" stop-opacity="1"/>
+    </radialGradient>
+    <radialGradient id="west" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate(408 492) scale(301 218)">
+      <stop offset="0" stop-color="#FEFFFC" stop-opacity="1"/>
+      <stop offset="0.29" stop-color="#90FFF0" stop-opacity="1"/>
+      <stop offset="0.63" stop-color="#0CCCDC" stop-opacity="1"/>
+      <stop offset="0.84" stop-color="#1467F3" stop-opacity="1"/>
+      <stop offset="1" stop-color="#0631C3" stop-opacity="1"/>
+    </radialGradient>
+  </defs>
+  <path fill="url(#east)" d="M 912 512 C 912 410 833 331 730 331 H 507 C 468 331 450 348 450 387 V 637 C 450 676 468 693 507 693 H 730 C 833 693 912 614 912 512 Z"/>
+  <path fill="url(#west)" d="M 112 512 C 112 410 191 331 294 331 C 326 331 346 348 346 387 V 637 C 346 676 326 693 294 693 C 191 693 112 614 112 512 Z"/>
+</svg>

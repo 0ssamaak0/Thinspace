@@ -7,6 +7,11 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		DC003A2D2F3427010091C001 /* ReplyActivityAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = DC003A2D2F3427010091C002 /* ReplyActivityAttributes.swift */; };
+		DC003A2D2F3427010091C003 /* ReplyActivityAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = DC003A2D2F3427010091C002 /* ReplyActivityAttributes.swift */; };
+		DC003A2D2F3427010091C004 /* ThinspaceLiveActivity.swift in Sources */ = {isa = PBXBuildFile; fileRef = DC003A2D2F3427010091C005 /* ThinspaceLiveActivity.swift */; };
+		DC003A2D2F3427010091C006 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = DC003A2D2F3427010091C007 /* Assets.xcassets */; };
+		DC003A2D2F3427010091C008 /* ThinspaceLiveActivity.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = DC003A2D2F3427010091C009 /* ThinspaceLiveActivity.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		A1C4B0002F21000100A1C4B0 /* ProviderArchitectureTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1C4B0022F21000100A1C4B0 /* ProviderArchitectureTests.swift */; };
 		A1C4B0102F21000100A1C4B0 /* NativePolishTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1C4B0122F21000100A1C4B0 /* NativePolishTests.swift */; };
 		A1C4B0202F21000100A1C4B0 /* DownloadTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1C4B0222F21000100A1C4B0 /* DownloadTests.swift */; };
@@ -14,10 +19,24 @@
 		A1C4B0602F21000100A1C4B0 /* AgentAttachmentTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1C4B0622F21000100A1C4B0 /* AgentAttachmentTests.swift */; };
 		A1C4B0402F21000100A1C4B0 /* AgentCatalogTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1C4B0422F21000100A1C4B0 /* AgentCatalogTests.swift */; };
 		A1C4B0502F21000100A1C4B0 /* SplitComposerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1C4B0522F21000100A1C4B0 /* SplitComposerTests.swift */; };
+		A1C4B0902F21000100A1C4B0 /* NativeRenderingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1C4B0922F21000100A1C4B0 /* NativeRenderingTests.swift */; };
+		A1C4B0802F21000100A1C4B0 /* NativeHTMLPreviewTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1C4B0822F21000100A1C4B0 /* NativeHTMLPreviewTests.swift */; };
+		A1C4B0702F21000100A1C4B0 /* NativeTextSizeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1C4B0722F21000100A1C4B0 /* NativeTextSizeTests.swift */; };
+		A1C4B0B02F21000100A1C4B0 /* NativeReplyActivityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1C4B0B22F21000100A1C4B0 /* NativeReplyActivityTests.swift */; };
+		A1C4B0C02F21000100A1C4B0 /* NativeUsageTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1C4B0C22F21000100A1C4B0 /* NativeUsageTests.swift */; };
 		74CBD8C02EED900000F226E3 /* KeyboardShortcuts in Frameworks */ = {isa = PBXBuildFile; productRef = 74CBD8BF2EED900000F226E3 /* KeyboardShortcuts */; };
+		B59C66E42FE22851001DCE34 /* Textual in Frameworks */ = {isa = PBXBuildFile; productRef = B59C66E32FE22851001DCE34 /* Textual */; };
+		B59C66E72FE22851001DCE34 /* SwiftUIMath in Frameworks */ = {isa = PBXBuildFile; productRef = B59C66E62FE22851001DCE34 /* SwiftUIMath */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
+		DC003A2D2F3427010091C010 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 74CBD8A22EED8FCA00F226E3 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = DC003A2D2F3427010091C011;
+			remoteInfo = ThinspaceLiveActivity;
+		};
 		A1C4B00C2F21000100A1C4B0 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
 			containerPortal = 74CBD8A22EED8FCA00F226E3 /* Project object */;
@@ -27,7 +46,27 @@
 		};
 /* End PBXContainerItemProxy section */
 
+/* Begin PBXCopyFilesBuildPhase section */
+		DC003A2D2F3427010091C012 /* Embed App Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				DC003A2D2F3427010091C008 /* ThinspaceLiveActivity.appex in Embed App Extensions */,
+			);
+			name = "Embed App Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
 /* Begin PBXFileReference section */
+		DC003A2D2F3427010091C002 /* ReplyActivityAttributes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReplyActivityAttributes.swift; sourceTree = "<group>"; };
+		DC003A2D2F3427010091C005 /* ThinspaceLiveActivity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThinspaceLiveActivity.swift; sourceTree = "<group>"; };
+		DC003A2D2F3427010091C007 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; name = Assets.xcassets; path = Resources/Assets.xcassets; sourceTree = SOURCE_ROOT; };
+		DC003A2D2F3427010091C009 /* ThinspaceLiveActivity.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = ThinspaceLiveActivity.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		DC003A2D2F3427010091C013 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		DC003A2D2F3427010091C014 /* ThinspaceLiveActivity.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = ThinspaceLiveActivity.entitlements; sourceTree = "<group>"; };
 		A1C4B0012F21000100A1C4B0 /* ThinspaceTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = ThinspaceTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		A1C4B0022F21000100A1C4B0 /* ProviderArchitectureTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProviderArchitectureTests.swift; sourceTree = "<group>"; };
 		A1C4B0122F21000100A1C4B0 /* NativePolishTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativePolishTests.swift; sourceTree = "<group>"; };
@@ -36,6 +75,11 @@
 		A1C4B0622F21000100A1C4B0 /* AgentAttachmentTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentAttachmentTests.swift; sourceTree = "<group>"; };
 		A1C4B0422F21000100A1C4B0 /* AgentCatalogTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentCatalogTests.swift; sourceTree = "<group>"; };
 		A1C4B0522F21000100A1C4B0 /* SplitComposerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SplitComposerTests.swift; sourceTree = "<group>"; };
+		A1C4B0922F21000100A1C4B0 /* NativeRenderingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeRenderingTests.swift; sourceTree = "<group>"; };
+		A1C4B0822F21000100A1C4B0 /* NativeHTMLPreviewTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeHTMLPreviewTests.swift; sourceTree = "<group>"; };
+		A1C4B0722F21000100A1C4B0 /* NativeTextSizeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeTextSizeTests.swift; sourceTree = "<group>"; };
+		A1C4B0B22F21000100A1C4B0 /* NativeReplyActivityTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeReplyActivityTests.swift; sourceTree = "<group>"; };
+		A1C4B0C22F21000100A1C4B0 /* NativeUsageTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeUsageTests.swift; sourceTree = "<group>"; };
 		74CBD8AA2EED8FCB00F226E3 /* Thinspace.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "Thinspace.app"; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
@@ -60,6 +104,7 @@
 			membershipExceptions = (
 				AppIcon.icon,
 				Assets.xcassets,
+				ThirdPartyNotices.txt,
 			);
 			target = 74CBD8A92EED8FCB00F226E3 /* Thinspace */;
 		};
@@ -67,6 +112,7 @@
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
 			membershipExceptions = (
 				"NSScreen+Extensions.swift",
+				NativeTextSize.swift,
 				PageZoom.swift,
 				SelectionCapture.swift,
 				UserDefaultsKeys.swift,
@@ -142,6 +188,13 @@
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
+		DC003A2D2F3427010091C018 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		A1C4B0042F21000100A1C4B0 /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
@@ -154,16 +207,31 @@
 			buildActionMask = 2147483647;
 			files = (
 				74CBD8C02EED900000F226E3 /* KeyboardShortcuts in Frameworks */,
+				B59C66E42FE22851001DCE34 /* Textual in Frameworks */,
+				B59C66E72FE22851001DCE34 /* SwiftUIMath in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
+		DC003A2D2F3427010091C015 /* Activity */ = {
+			isa = PBXGroup;
+			children = (
+				DC003A2D2F3427010091C002 /* ReplyActivityAttributes.swift */,
+				DC003A2D2F3427010091C005 /* ThinspaceLiveActivity.swift */,
+				DC003A2D2F3427010091C007 /* Assets.xcassets */,
+				DC003A2D2F3427010091C013 /* Info.plist */,
+				DC003A2D2F3427010091C014 /* ThinspaceLiveActivity.entitlements */,
+			);
+			path = Activity;
+			sourceTree = "<group>";
+		};
 		74CBD8A12EED8FCA00F226E3 = {
 			isa = PBXGroup;
 			children = (
 				749D25D32EEE2C330054BA29 /* App */,
+				DC003A2D2F3427010091C015 /* Activity */,
 				749D25D52EEE2C330054BA29 /* Coordinators */,
 				749D25E32EEE2C330054BA29 /* ChatBar */,
 				7452D4CF2EF08E5D00EDD8A4 /* WebKit */,
@@ -180,6 +248,7 @@
 			isa = PBXGroup;
 			children = (
 				74CBD8AA2EED8FCB00F226E3 /* Thinspace.app */,
+				DC003A2D2F3427010091C009 /* ThinspaceLiveActivity.appex */,
 				A1C4B0012F21000100A1C4B0 /* ThinspaceTests.xctest */,
 			);
 			name = Products;
@@ -195,6 +264,11 @@
 				A1C4B0622F21000100A1C4B0 /* AgentAttachmentTests.swift */,
 				A1C4B0422F21000100A1C4B0 /* AgentCatalogTests.swift */,
 				A1C4B0522F21000100A1C4B0 /* SplitComposerTests.swift */,
+				A1C4B0922F21000100A1C4B0 /* NativeRenderingTests.swift */,
+				A1C4B0822F21000100A1C4B0 /* NativeHTMLPreviewTests.swift */,
+				A1C4B0722F21000100A1C4B0 /* NativeTextSizeTests.swift */,
+				A1C4B0B22F21000100A1C4B0 /* NativeReplyActivityTests.swift */,
+				A1C4B0C22F21000100A1C4B0 /* NativeUsageTests.swift */,
 			);
 			path = Tests;
 			sourceTree = "<group>";
@@ -202,6 +276,21 @@
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
+		DC003A2D2F3427010091C011 /* ThinspaceLiveActivity */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = DC003A2D2F3427010091C016 /* Build configuration list for PBXNativeTarget "ThinspaceLiveActivity" */;
+			buildPhases = (
+				DC003A2D2F3427010091C017 /* Sources */,
+				DC003A2D2F3427010091C018 /* Frameworks */,
+				DC003A2D2F3427010091C019 /* Resources */,
+			);
+			buildRules = ();
+			dependencies = ();
+			name = ThinspaceLiveActivity;
+			productName = ThinspaceLiveActivity;
+			productReference = DC003A2D2F3427010091C009 /* ThinspaceLiveActivity.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
 		A1C4B0072F21000100A1C4B0 /* ThinspaceTests */ = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = A1C4B00A2F21000100A1C4B0 /* Build configuration list for PBXNativeTarget "ThinspaceTests" */;
@@ -229,10 +318,12 @@
 				74CBD8A62EED8FCB00F226E3 /* Sources */,
 				74CBD8A72EED8FCB00F226E3 /* Frameworks */,
 				74CBD8A82EED8FCB00F226E3 /* Resources */,
+				DC003A2D2F3427010091C012 /* Embed App Extensions */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				DC003A2D2F3427010091C020 /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				7452D4CF2EF08E5D00EDD8A4 /* WebKit */,
@@ -242,6 +333,8 @@
 			name = Thinspace;
 			packageProductDependencies = (
 				74CBD8BF2EED900000F226E3 /* KeyboardShortcuts */,
+				B59C66E32FE22851001DCE34 /* Textual */,
+				B59C66E62FE22851001DCE34 /* SwiftUIMath */,
 			);
 			productName = Thinspace;
 			productReference = 74CBD8AA2EED8FCB00F226E3 /* Thinspace.app */;
@@ -257,6 +350,7 @@
 				LastSwiftUpdateCheck = 2620;
 				LastUpgradeCheck = 2620;
 				TargetAttributes = {
+				DC003A2D2F3427010091C011 = {CreatedOnToolsVersion = 27.3; };
 					A1C4B0072F21000100A1C4B0 = {
 						CreatedOnToolsVersion = 26.2;
 						TestTargetID = 74CBD8A92EED8FCB00F226E3;
@@ -277,6 +371,8 @@
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
 				74CBD8BE2EED900000F226E3 /* XCRemoteSwiftPackageReference "KeyboardShortcuts" */,
+				B59C66E22FE22851001DCE34 /* XCRemoteSwiftPackageReference "textual" */,
+				B59C66E52FE22851001DCE34 /* XCRemoteSwiftPackageReference "swiftui-math" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 74CBD8AB2EED8FCB00F226E3 /* Products */;
@@ -285,11 +381,20 @@
 			targets = (
 				74CBD8A92EED8FCB00F226E3 /* Thinspace */,
 				A1C4B0072F21000100A1C4B0 /* ThinspaceTests */,
+				DC003A2D2F3427010091C011 /* ThinspaceLiveActivity */,
 			);
 		};
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
+		DC003A2D2F3427010091C019 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				DC003A2D2F3427010091C006 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		A1C4B0052F21000100A1C4B0 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -307,6 +412,15 @@
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
+		DC003A2D2F3427010091C017 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				DC003A2D2F3427010091C003 /* ReplyActivityAttributes.swift in Sources */,
+				DC003A2D2F3427010091C004 /* ThinspaceLiveActivity.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		A1C4B0062F21000100A1C4B0 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -318,6 +432,11 @@
 				A1C4B0602F21000100A1C4B0 /* AgentAttachmentTests.swift in Sources */,
 				A1C4B0402F21000100A1C4B0 /* AgentCatalogTests.swift in Sources */,
 				A1C4B0502F21000100A1C4B0 /* SplitComposerTests.swift in Sources */,
+				A1C4B0902F21000100A1C4B0 /* NativeRenderingTests.swift in Sources */,
+				A1C4B0802F21000100A1C4B0 /* NativeHTMLPreviewTests.swift in Sources */,
+				A1C4B0702F21000100A1C4B0 /* NativeTextSizeTests.swift in Sources */,
+				A1C4B0B02F21000100A1C4B0 /* NativeReplyActivityTests.swift in Sources */,
+				A1C4B0C02F21000100A1C4B0 /* NativeUsageTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -325,23 +444,74 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				DC003A2D2F3427010091C001 /* ReplyActivityAttributes.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin XCBuildConfiguration section */
+		DC003A2D2F3427010091C021 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				ARCHS = arm64;
+				CODE_SIGN_ENTITLEMENTS = Activity/ThinspaceLiveActivity.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 9;
+				DEAD_CODE_STRIPPING = YES;
+				ENABLE_APP_SANDBOX = YES;
+				ENABLE_HARDENED_RUNTIME = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Activity/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/../Frameworks", "@executable_path/../../../../Frameworks", );
+				MACOSX_DEPLOYMENT_TARGET = 27.3;
+				MARKETING_VERSION = 2.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.0ssamaak0.thinspace$(THINSPACE_VARIANT_SUFFIX).liveactivity";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = macosx;
+				SKIP_INSTALL = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		DC003A2D2F3427010091C022 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				ARCHS = arm64;
+				CODE_SIGN_ENTITLEMENTS = Activity/ThinspaceLiveActivity.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 9;
+				DEAD_CODE_STRIPPING = YES;
+				ENABLE_APP_SANDBOX = YES;
+				ENABLE_HARDENED_RUNTIME = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Activity/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/../Frameworks", "@executable_path/../../../../Frameworks", );
+				MACOSX_DEPLOYMENT_TARGET = 27.3;
+				MARKETING_VERSION = 2.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.0ssamaak0.thinspace$(THINSPACE_VARIANT_SUFFIX).liveactivity";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = macosx;
+				SKIP_INSTALL = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
 		A1C4B0082F21000100A1C4B0 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ARCHS = arm64;
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 9;
 				GENERATE_INFOPLIST_FILE = YES;
 				MACOSX_DEPLOYMENT_TARGET = 27.0;
-				MARKETING_VERSION = 2.0.3;
-				PRODUCT_BUNDLE_IDENTIFIER = com.0ssamaak0.thinspace.tests;
+				MARKETING_VERSION = 2.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.0ssamaak0.thinspace$(THINSPACE_VARIANT_SUFFIX).tests";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = macosx;
 				SWIFT_EMIT_LOC_STRINGS = NO;
@@ -356,11 +526,11 @@
 				ARCHS = arm64;
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 9;
 				GENERATE_INFOPLIST_FILE = YES;
 				MACOSX_DEPLOYMENT_TARGET = 27.0;
-				MARKETING_VERSION = 2.0.3;
-				PRODUCT_BUNDLE_IDENTIFIER = com.0ssamaak0.thinspace.tests;
+				MARKETING_VERSION = 2.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.0ssamaak0.thinspace$(THINSPACE_VARIANT_SUFFIX).tests";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = macosx;
 				SWIFT_EMIT_LOC_STRINGS = NO;
@@ -432,6 +602,7 @@
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				THINSPACE_VARIANT_SUFFIX = .debug;
 			};
 			name = Debug;
 		};
@@ -493,6 +664,7 @@
 				STRIP_STYLE = all;
 				SWIFT_COMPILATION_MODE = wholemodule;
 				SWIFT_OPTIMIZATION_LEVEL = "-Osize";
+				THINSPACE_VARIANT_SUFFIX = "";
 			};
 			name = Release;
 		};
@@ -505,7 +677,7 @@
 				CODE_SIGN_ENTITLEMENTS = Resources/Thinspace.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 9;
 				DEAD_CODE_STRIPPING = YES;
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_FILE_ACCESS_DOWNLOADS_FOLDER = readwrite;
@@ -535,8 +707,8 @@
 					"@executable_path/../Frameworks",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 27.0;
-				MARKETING_VERSION = 2.0.3;
-				PRODUCT_BUNDLE_IDENTIFIER = com.0ssamaak0.thinspace;
+				MARKETING_VERSION = 2.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.0ssamaak0.thinspace$(THINSPACE_VARIANT_SUFFIX)";
 				PRODUCT_NAME = "Thinspace";
 				REGISTER_APP_GROUPS = YES;
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
@@ -554,7 +726,7 @@
 				CODE_SIGN_ENTITLEMENTS = Resources/Thinspace.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 9;
 				DEAD_CODE_STRIPPING = YES;
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_FILE_ACCESS_DOWNLOADS_FOLDER = readwrite;
@@ -584,8 +756,8 @@
 					"@executable_path/../Frameworks",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 27.0;
-				MARKETING_VERSION = 2.0.3;
-				PRODUCT_BUNDLE_IDENTIFIER = com.0ssamaak0.thinspace;
+				MARKETING_VERSION = 2.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.0ssamaak0.thinspace$(THINSPACE_VARIANT_SUFFIX)";
 				PRODUCT_NAME = "Thinspace";
 				REGISTER_APP_GROUPS = YES;
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
@@ -597,6 +769,15 @@
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
+		DC003A2D2F3427010091C016 /* Build configuration list for PBXNativeTarget "ThinspaceLiveActivity" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				DC003A2D2F3427010091C021 /* Debug */,
+				DC003A2D2F3427010091C022 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
 		A1C4B00A2F21000100A1C4B0 /* Build configuration list for PBXNativeTarget "ThinspaceTests" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
@@ -627,6 +808,11 @@
 /* End XCConfigurationList section */
 
 /* Begin PBXTargetDependency section */
+		DC003A2D2F3427010091C020 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = DC003A2D2F3427010091C011 /* ThinspaceLiveActivity */;
+			targetProxy = DC003A2D2F3427010091C010 /* PBXContainerItemProxy */;
+		};
 		A1C4B00B2F21000100A1C4B0 /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
 			target = 74CBD8A92EED8FCB00F226E3 /* Thinspace */;
@@ -635,6 +821,22 @@
 /* End PBXTargetDependency section */
 
 /* Begin XCRemoteSwiftPackageReference section */
+		B59C66E52FE22851001DCE34 /* XCRemoteSwiftPackageReference "swiftui-math" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/gonzalezreal/swiftui-math";
+			requirement = {
+				kind = exactVersion;
+				version = 0.1.0;
+			};
+		};
+		B59C66E22FE22851001DCE34 /* XCRemoteSwiftPackageReference "textual" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/gonzalezreal/textual.git";
+			requirement = {
+				kind = exactVersion;
+				version = 0.5.0;
+			};
+		};
 		74CBD8BE2EED900000F226E3 /* XCRemoteSwiftPackageReference "KeyboardShortcuts" */ = {
 			isa = XCRemoteSwiftPackageReference;
 			repositoryURL = "https://github.com/sindresorhus/KeyboardShortcuts";
@@ -646,6 +848,16 @@
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
+		B59C66E62FE22851001DCE34 /* SwiftUIMath */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = B59C66E52FE22851001DCE34 /* XCRemoteSwiftPackageReference "swiftui-math" */;
+			productName = SwiftUIMath;
+		};
+		B59C66E32FE22851001DCE34 /* Textual */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = B59C66E22FE22851001DCE34 /* XCRemoteSwiftPackageReference "textual" */;
+			productName = Textual;
+		};
 		74CBD8BF2EED900000F226E3 /* KeyboardShortcuts */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = 74CBD8BE2EED900000F226E3 /* XCRemoteSwiftPackageReference "KeyboardShortcuts" */;

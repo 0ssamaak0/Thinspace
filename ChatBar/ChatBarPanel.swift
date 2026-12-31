@@ -7,6 +7,7 @@
 
 import AppKit
 import QuartzCore
+import SwiftUI
 
 @MainActor
 final class ChatBarPanel: NSPanel, NSWindowDelegate {
@@ -18,56 +19,52 @@ final class ChatBarPanel: NSPanel, NSWindowDelegate {
     }
 
     /// Static so `init` can read the persisted size before `self` is available.
-    private static func storedContentSize() -> NSSize {
-        let width = UserDefaults.standard.double(
-            forKey: UserDefaultsKeys.panelWidth.rawValue
-        )
-        let height = UserDefaults.standard.double(
-            forKey: UserDefaultsKeys.panelHeight.rawValue
-        )
+    static func storedContentSize(native: Bool, defaults: UserDefaults = .standard) -> NSSize {
+        let width = defaults.double(forKey: (native ? UserDefaultsKeys.nativePanelWidth : .panelWidth).rawValue)
         return NSSize(
-            width: width > 0 ? max(width, Constants.minWidth) : Constants.defaultWidth,
-            height: height > 0 ? height : Constants.defaultHeight
+            width: boundedWidth(width, native: native),
+            height: storedHeight(native: native, defaults: defaults)
         )
     }
 
-    private var initialContentSize: NSSize {
-        Self.storedContentSize()
+    static func boundedWidth(_ width: CGFloat, native: Bool) -> CGFloat {
+        guard width.isFinite, width > 0 else {
+            return native ? Constants.nativeDefaultWidth : Constants.defaultWidth
+        }
+        return min(Constants.maxWidth, max(width, native ? Constants.nativeMinWidth : Constants.minWidth))
     }
 
-    private var initialPanelSize: NSSize {
-        Self.panelSize(forContentSize: initialContentSize)
+    private var minimumContentWidth: CGFloat { native == nil ? Constants.minWidth : Constants.nativeMinWidth }
+
+    private static func storedHeight(native: Bool, defaults: UserDefaults) -> CGFloat {
+        guard !native else { return Constants.defaultHeight }
+        let height = defaults.double(forKey: UserDefaultsKeys.panelHeight.rawValue)
+        return height > 0 ? height : Constants.defaultHeight
+    }
+
+    private var initialContentHeight: CGFloat {
+        Self.storedHeight(native: native != nil, defaults: .standard)
     }
 
     private var currentScreen: NSScreen? {
-        NSScreen.screen(containing: NSPoint(x: frame.midX, y: frame.midY))
-    }
-
-    private var expandedHeight: CGFloat {
-        let screenHeight = currentScreen?.visibleFrame.height ?? 800
-        let contentHeight = max(
-            min(
-                screenHeight * Constants.expandedScreenRatio,
-                Constants.maxAutomaticExpandedHeight
-            ),
-            initialContentSize.height
-        )
-        return contentHeight + Constants.chromeExpansion
+        let rect = frame
+        return NSScreen.screen(containing: NSPoint(x: rect.midX, y: rect.midY))
     }
 
     private var isExpanded = false
     private var isStandalone = false
     private var composerHeight: CGFloat = 110
-    private var showingPicker = false
-    private var pickerCollapse: DispatchWorkItem?
     private var changingContentSize = false
     private var presentationState: PresentationState = .hidden
     private var presentationGeneration = 0
     private var presentationFrame: NSRect?
     private var isProgrammaticTransition = false
     private var pendingConversationExpansion = false
-    private var positionSaveWork: DispatchWorkItem?
-    private var sizeSaveWork: DispatchWorkItem?
+    private var positionSaveTimer: Timer?
+    private var sizeSaveTimer: Timer?
+    private var pendingOrigin = NSPoint.zero
+    private var pendingSize = NSSize.zero
+    private var requestedWidth: CGFloat?
     private var clickOutsideMonitor: Any?
     private var outsidePress: NSPoint?
     private let session: ChatBarSession
@@ -75,6 +72,7 @@ final class ChatBarPanel: NSPanel, NSWindowDelegate {
     private var webViewModel: WebViewModel? { session.browser }
     private weak var hostedContentView: NSView?
     private var glassEffectView: ChatBarGlassEffectView?
+    private var appliedTint: (provider: LLMProvider, isPrivate: Bool)?
     private var hasCompletedInitialPresentation = false
     private let onRequestDismiss: () -> Void
 
@@ -83,7 +81,7 @@ final class ChatBarPanel: NSPanel, NSWindowDelegate {
         session: ChatBarSession,
         onRequestDismiss: @escaping () -> Void
     ) {
-        let startingPanelSize = Self.panelSize(forContentSize: Self.storedContentSize())
+        let startingPanelSize = Self.panelSize(forContentSize: Self.storedContentSize(native: session.composer != nil))
 
         self.session = session
         self.onRequestDismiss = onRequestDismiss
@@ -149,8 +147,8 @@ final class ChatBarPanel: NSPanel, NSWindowDelegate {
     }
 
     deinit {
-        positionSaveWork?.cancel()
-        sizeSaveWork?.cancel()
+        positionSaveTimer?.invalidate()
+        sizeSaveTimer?.invalidate()
         // Backstop only; the monitor is normally removed on dismissal.
         if let clickOutsideMonitor {
             NSEvent.removeMonitor(clickOutsideMonitor)
@@ -170,7 +168,7 @@ final class ChatBarPanel: NSPanel, NSWindowDelegate {
         collectionBehavior.formUnion([.fullScreenAuxiliary, .canJoinAllSpaces])
         minSize = Self.panelSize(
             forContentSize: NSSize(
-                width: Constants.minWidth,
+                width: minimumContentWidth,
                 height: Constants.minHeight
             )
         )
@@ -226,9 +224,12 @@ final class ChatBarPanel: NSPanel, NSWindowDelegate {
         provider: LLMProvider,
         isPrivateChat: Bool
     ) {
+        if let appliedTint, appliedTint.isPrivate == isPrivateChat,
+           isPrivateChat || appliedTint.provider == provider { return }
+        appliedTint = (provider, isPrivateChat)
         glassEffectView?.tintColor = isPrivateChat
             ? Constants.privateChatTintColor
-            : Constants.normalChatTintColor(for: provider)
+            : Constants.normalChatTintColor(for: provider, native: native != nil)
     }
 
     /// Resolves the correct size before the panel's final presentation frame is
@@ -236,7 +237,6 @@ final class ChatBarPanel: NSPanel, NSWindowDelegate {
     func prepareForPresentation() {
         guard !isProgrammaticTransition else { return }
         updateComposerLayout(height: nil)
-        adjustSizeForConversationState()
         presentationFrame = frame
     }
 
@@ -311,11 +311,11 @@ final class ChatBarPanel: NSPanel, NSWindowDelegate {
     /// Positions the inner app at the requested origin. The glass rim extends
     /// outward from that content box and does not change its saved placement.
     /// Every programmatic move must route through here, never a raw
-    /// `setFrameOrigin`: cancelling `positionSaveWork` and bracketing the move
+    /// `setFrameOrigin`: cancelling `positionSaveTimer` and bracketing the move
     /// in `isProgrammaticTransition` is what stops `windowDidMove` from
     /// re-persisting the origin.
     private func setPresentationContentOrigin(_ origin: NSPoint) {
-        positionSaveWork?.cancel()
+        positionSaveTimer?.invalidate()
         let targetOrigin = Self.panelOrigin(forContentOrigin: origin)
         guard frame.origin != targetOrigin else {
             presentationFrame = frame
@@ -330,6 +330,44 @@ final class ChatBarPanel: NSPanel, NSWindowDelegate {
     /// The web app's dimensions, excluding the Liquid Glass chrome.
     private var contentBoxSize: NSSize {
         Self.contentSize(forPanelSize: frame.size)
+    }
+
+    /// Settings changes only the content width. Keep the existing vertical
+    /// anchor and any expanded transcript, even if a transition is in flight.
+    func applyContentWidth(_ width: CGFloat) {
+        if sizeSaveTimer?.isValid == true {
+            sizeSaveTimer?.invalidate()
+            if native == nil {
+                UserDefaults.standard.set(pendingSize.height, forKey: UserDefaultsKeys.panelHeight.rawValue)
+            }
+        }
+        requestedWidth = width
+        applyRequestedWidth()
+    }
+
+    private func applyRequestedWidth() {
+        guard let width = requestedWidth, !isProgrammaticTransition else { return }
+        requestedWidth = nil
+        let next = Self.frameForWidth(width, from: frame, position: .current, visible: currentScreen?.visibleFrame)
+        guard next != frame else { return }
+        changingContentSize = true
+        setFrame(next, display: isVisible)
+        presentationFrame = frame
+        changingContentSize = false
+    }
+
+    static func frameForWidth(_ width: CGFloat, from frame: NSRect, position: PanelPosition, visible: NSRect?) -> NSRect {
+        var target = frame
+        target.size.width = width + Constants.chromeExpansion
+        switch position {
+        case .bottomCenter: target.origin.x = frame.midX - target.width / 2
+        case .bottomRight: target.origin.x = frame.maxX - target.width
+        case .bottomLeft, .rememberLast: break
+        }
+        if let visible {
+            target.origin.x = max(visible.minX, min(target.minX, visible.maxX - target.width))
+        }
+        return target
     }
 
     var shouldDismissOnToggle: Bool {
@@ -350,35 +388,18 @@ final class ChatBarPanel: NSPanel, NSWindowDelegate {
     func prepareForIdleRelease() {
         removeClickOutsideMonitor()
         if isExpanded { resetToInitialSize() }
-        positionSaveWork?.cancel()
-        positionSaveWork = nil
-        sizeSaveWork?.cancel()
-        sizeSaveWork = nil
+        positionSaveTimer?.invalidate()
+        sizeSaveTimer?.invalidate()
 
-        let size = contentBoxSize
-        UserDefaults.standard.set(
-            size.width,
-            forKey: UserDefaultsKeys.panelWidth.rawValue
-        )
-        UserDefaults.standard.set(
-            isStandalone ? initialContentSize.height : size.height,
-            forKey: UserDefaultsKeys.panelHeight.rawValue
-        )
+        Self.saveSize(contentBoxSize, native: native != nil)
         if PanelPosition.current == .rememberLast {
-            let origin = Self.contentOrigin(forPanelOrigin: frame.origin)
-            UserDefaults.standard.set(
-                origin.x,
-                forKey: UserDefaultsKeys.panelX.rawValue
-            )
-            UserDefaults.standard.set(
-                origin.y,
-                forKey: UserDefaultsKeys.panelY.rawValue
-            )
+            Self.saveOrigin(Self.contentOrigin(forPanelOrigin: frame.origin))
         }
     }
 
     func presentAnimated() {
         presentationGeneration += 1
+        let generation = presentationGeneration
 
         if presentationState == .visible, isVisible {
             native?.presented = true
@@ -390,7 +411,7 @@ final class ChatBarPanel: NSPanel, NSWindowDelegate {
         let wasVisible = isVisible
         presentationState = .showing
         isProgrammaticTransition = true
-        positionSaveWork?.cancel()
+        positionSaveTimer?.invalidate()
         installClickOutsideMonitor()
 
         let finalFrame = presentationFrame ?? frame
@@ -425,12 +446,11 @@ final class ChatBarPanel: NSPanel, NSWindowDelegate {
             CATransaction.flush()
             hasCompletedInitialPresentation = true
 
-            // Keyed to state rather than the outer generation: a size reset in
-            // the gap also bumps generation, and cancelling on that would
-            // strand an ordered-in, fully transparent panel. A dismissal moves
-            // the state off `.showing`.
+            // A rapid dismiss and reopen can return to .showing before this
+            // runs. Only the newest reveal owns the animation and final frame.
             DispatchQueue.main.async { [weak self] in
-                guard let self, self.presentationState == .showing, self.isVisible else {
+                guard let self, self.presentationGeneration == generation,
+                      self.presentationState == .showing, self.isVisible else {
                     return
                 }
                 self.runShowTransition(
@@ -449,7 +469,6 @@ final class ChatBarPanel: NSPanel, NSWindowDelegate {
 
     func dismissAnimated() {
         native?.setPickerOpen(false)
-        native?.presented = false
         if native == nil { webViewModel?.cancelDialog(in: self) }
         presentationGeneration += 1
         let generation = presentationGeneration
@@ -458,6 +477,7 @@ final class ChatBarPanel: NSPanel, NSWindowDelegate {
         removeClickOutsideMonitor()
 
         guard isVisible else {
+            native?.presented = false
             resetAnimationLayers()
             presentationState = .hidden
             isProgrammaticTransition = false
@@ -467,29 +487,31 @@ final class ChatBarPanel: NSPanel, NSWindowDelegate {
 
         presentationState = .hiding
         isProgrammaticTransition = true
-        positionSaveWork?.cancel()
+        positionSaveTimer?.invalidate()
 
         let finalFrame = presentationFrame ?? frame
         presentationFrame = finalFrame
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
 
-        if isStandalone && !reduceMotion {
-            // The individual glass controls merge first. Only the last part
-            // of the transition fades the window, including its shadow.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.13) { [weak self] in
-                guard let self, self.presentationGeneration == generation else { return }
-                NSAnimationContext.runAnimationGroup { context in
-                    context.duration = 0.09
-                    self.animator().alphaValue = 0
-                } completionHandler: { [weak self] in
-                    MainActor.assumeIsolated {
-                        self?.completeDismiss(generation: generation, finalFrame: finalFrame)
-                    }
-                }
+        if isStandalone, !reduceMotion, let native {
+            // Complete on the last rendered frame, including a partial reversal.
+            // AppKit can suspend rendering for an occluded window. In that case
+            // still release the panel after the gesture and a few display ticks.
+            let duration = ChatBarLens.closeDuration
+            let finish: @MainActor @Sendable () -> Void = { [weak self] in
+                guard let self, self.presentationState == .hiding else { return }
+                self.completeDismiss(generation: generation, finalFrame: finalFrame)
             }
+            withAnimation(Animation(LensTiming(duration: duration)), completionCriteria: .removed) {
+                native.presented = false
+            } completion: {
+                finish()
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + duration + 0.06, execute: finish)
             return
         }
 
+        native?.presented = false
         if reduceMotion || contentView?.layer == nil {
             NSAnimationContext.runAnimationGroup { context in
                 context.duration = Constants.reducedMotionHideDuration
@@ -519,8 +541,9 @@ final class ChatBarPanel: NSPanel, NSWindowDelegate {
         // If dismissed mid-show, freeze the inner content layer at its live
         // presentation values so it does not jump while the whole card tucks away.
         if let contentLayer = hostedContentView?.layer {
-            let liveContentTransform = contentLayer.presentation()?.transform ?? contentLayer.transform
-            let liveContentOpacity = contentLayer.presentation()?.opacity ?? contentLayer.opacity
+            let live = contentLayer.presentation() ?? contentLayer
+            let liveContentTransform = live.transform
+            let liveContentOpacity = live.opacity
             contentLayer.removeAnimation(forKey: Constants.contentTransformAnimationKey)
             contentLayer.removeAnimation(forKey: Constants.contentOpacityAnimationKey)
             contentLayer.transform = liveContentTransform
@@ -565,7 +588,7 @@ final class ChatBarPanel: NSPanel, NSWindowDelegate {
         native?.presented = false
         if native == nil { webViewModel?.cancelDialog(in: self) }
         presentationGeneration += 1
-        positionSaveWork?.cancel()
+        positionSaveTimer?.invalidate()
         removeClickOutsideMonitor()
         let finalFrame = presentationFrame ?? frame
 
@@ -579,6 +602,7 @@ final class ChatBarPanel: NSPanel, NSWindowDelegate {
         presentationFrame = finalFrame
         isProgrammaticTransition = false
         presentationState = .hidden
+        applyRequestedWidth()
     }
 
     private func runShowTransition(
@@ -586,12 +610,24 @@ final class ChatBarPanel: NSPanel, NSWindowDelegate {
         fromLivePresentation: Bool
     ) {
         InteractionMetrics.shared.willReveal()
-        native?.presented = true
         let generation = presentationGeneration
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
 
+        if isStandalone, !reduceMotion, let native {
+            // Settle the measured size of a restored draft before starting
+            // the morph. A simultaneous AppKit resize cancels its first frames.
+            completeShow(generation: generation, finalFrame: finalFrame)
+            if frame.size != finalFrame.size { layoutIfNeeded() }
+            withAnimation(Animation(LensTiming(duration: ChatBarLens.openDuration))) {
+                native.presented = true
+            }
+            return
+        }
+
+        native?.presented = true
         if reduceMotion || isStandalone || contentView?.layer == nil {
-            resetAnimationLayers()
+            // Fresh presentations already reset the layers before ordering in.
+            if fromLivePresentation { resetAnimationLayers() }
             NSAnimationContext.runAnimationGroup { context in
                 context.duration = Constants.reducedMotionShowDuration
                 context.timingFunction = CAMediaTimingFunction(name: .easeOut)
@@ -614,30 +650,13 @@ final class ChatBarPanel: NSPanel, NSWindowDelegate {
             : Self.showTransform(for: glassLayer)
 
         let contentLayer = hostedContentView?.layer
-        let startContentTransform: CATransform3D? = contentLayer.map { layer in
-            fromLivePresentation
-                ? (layer.presentation()?.transform ?? layer.transform)
-                : Self.contentShowTransform(for: layer)
-        }
-        let startContentOpacity: Float = contentLayer.map { layer in
-            fromLivePresentation
-                ? (layer.presentation()?.opacity ?? layer.opacity)
-                : 0
-        } ?? 1
+        let liveContent = fromLivePresentation ? (contentLayer?.presentation() ?? contentLayer) : nil
+        let startContentTransform = liveContent?.transform ?? contentLayer.map { Self.contentShowTransform(for: $0) }
+        let startContentOpacity: Float = liveContent?.opacity ?? 0
 
-        // Commit final model values without implicit animations before adding
-        // explicit GPU animations so completion leaves zero flicker.
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        glassLayer.removeAnimation(forKey: Constants.transformAnimationKey)
-        glassLayer.transform = CATransform3DIdentity
-        if let contentLayer {
-            contentLayer.removeAnimation(forKey: Constants.contentTransformAnimationKey)
-            contentLayer.removeAnimation(forKey: Constants.contentOpacityAnimationKey)
-            contentLayer.transform = CATransform3DIdentity
-            contentLayer.opacity = 1
-        }
-        CATransaction.commit()
+        // When reversing a dismissal, sample the live values before resetting
+        // the model layers to their final state.
+        if fromLivePresentation { resetAnimationLayers() }
 
         CATransaction.begin()
         CATransaction.setCompletionBlock { [weak self] in
@@ -695,6 +714,7 @@ final class ChatBarPanel: NSPanel, NSWindowDelegate {
         presentationFrame = finalFrame
         isProgrammaticTransition = false
         presentationState = .visible
+        applyRequestedWidth()
         updateComposerLayout(height: nil)
 
         if pendingConversationExpansion {
@@ -716,6 +736,7 @@ final class ChatBarPanel: NSPanel, NSWindowDelegate {
         presentationFrame = finalFrame
         isProgrammaticTransition = false
         presentationState = .hidden
+        applyRequestedWidth()
     }
 
     private func cancelWindowAlphaAnimation(finalAlpha: CGFloat) {
@@ -808,18 +829,6 @@ final class ChatBarPanel: NSPanel, NSWindowDelegate {
         if isVisible { focusComposer() }
     }
 
-    private func adjustSizeForConversationState() {
-        guard !isStandalone else { return }
-        let inConversation = native?.hasConversation ?? webViewModel?.isInConversation ?? false
-        if inConversation {
-            if !isExpanded {
-                expandToNormalSize()
-            }
-        } else if isExpanded {
-            resetToInitialSize()
-        }
-    }
-
     /// The floating native composer grows into a transcript on the first turn.
     /// Website sessions always use a complete browser surface.
     func updateComposerLayout(height: CGFloat?) {
@@ -829,23 +838,8 @@ final class ChatBarPanel: NSPanel, NSWindowDelegate {
         if let native {
             updateChatAppearance(provider: native.provider, isPrivateChat: native.isTemporary)
         }
-        let compact = native?.hasConversation == false
-        let closingPicker = showingPicker && native?.pickerOpen != true
-        showingPicker = native?.pickerOpen == true
-        if !compact || showingPicker || presentationState != .visible {
-            pickerCollapse?.cancel()
-            pickerCollapse = nil
-        } else if closingPicker && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            // The final SwiftUI measurement arrives before the glass has
-            // finished morphing. Keep the top of the panel until it settles.
-            let collapse = DispatchWorkItem { [weak self] in
-                self?.pickerCollapse = nil
-                self?.updateComposerLayout(height: nil)
-            }
-            pickerCollapse = collapse
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: collapse)
-        }
-        if pickerCollapse != nil { return }
+        let nativeConversation = native?.hasConversation
+        let compact = nativeConversation == false
         let changed = isStandalone != compact
         isStandalone = compact
         if changed {
@@ -861,13 +855,13 @@ final class ChatBarPanel: NSPanel, NSWindowDelegate {
         } else {
             let minimum = native != nil
                 ? max(Constants.minHeight, contentHeight + 130) : Constants.minHeight
-            let showResponse = native?.hasConversation ?? webViewModel?.isInConversation ?? false
+            let showResponse = nativeConversation ?? webViewModel?.isInConversation ?? false
             if showResponse && !isExpanded {
                 expandToNormalSize()
             }
             if !showResponse && (changed || isExpanded) {
                 isExpanded = false
-                resizeContent(to: initialContentSize.height, minimum: minimum)
+                resizeContent(to: initialContentHeight, minimum: minimum)
             } else {
                 resizeContent(to: contentBoxSize.height, minimum: minimum)
             }
@@ -881,7 +875,7 @@ final class ChatBarPanel: NSPanel, NSWindowDelegate {
         let target = min(limit, max(minimum, height) + margin)
         changingContentSize = true
         defer { changingContentSize = false }
-        let required = NSSize(width: Constants.minWidth + margin, height: min(limit, minimum + margin))
+        let required = NSSize(width: minimumContentWidth + margin, height: min(limit, minimum + margin))
         if minSize != required { minSize = required }
         guard abs(frame.height - target) >= 1 else {
             presentationFrame = frame
@@ -909,15 +903,21 @@ final class ChatBarPanel: NSPanel, NSWindowDelegate {
         isExpanded = true
 
         let currentFrame = frame
-        let maxAvailableHeight = screen.visibleFrame.maxY - currentFrame.origin.y
+        let visible = screen.visibleFrame
+        let initialHeight = initialContentHeight + Constants.chromeExpansion
+        let automaticHeight = min(
+            visible.height * Constants.expandedScreenRatio,
+            Constants.maxAutomaticExpandedHeight
+        ) + Constants.chromeExpansion
+        let maxAvailableHeight = visible.maxY - currentFrame.origin.y
         let targetHeight = min(
-            expandedHeight,
+            automaticHeight,
             maxAvailableHeight - Constants.topPadding
         )
-        let clampedHeight = min(screen.visibleFrame.height, max(targetHeight, initialPanelSize.height, minSize.height))
+        let clampedHeight = min(visible.height, max(targetHeight, initialHeight, minSize.height))
         let targetFrame = NSRect(
             x: currentFrame.origin.x,
-            y: min(currentFrame.origin.y, screen.visibleFrame.maxY - clampedHeight),
+            y: min(currentFrame.origin.y, visible.maxY - clampedHeight),
             width: currentFrame.width,
             height: clampedHeight
         )
@@ -949,7 +949,7 @@ final class ChatBarPanel: NSPanel, NSWindowDelegate {
             x: currentFrame.origin.x,
             y: currentFrame.origin.y,
             width: currentFrame.width,
-            height: initialPanelSize.height
+            height: initialContentHeight + Constants.chromeExpansion
         )
         presentationFrame = targetFrame
         setFrame(targetFrame, display: true)
@@ -957,30 +957,42 @@ final class ChatBarPanel: NSPanel, NSWindowDelegate {
 
     // MARK: - NSWindowDelegate
 
+    private static func saveSize(_ size: NSSize, native: Bool) {
+        if native {
+            UserDefaults.standard.set(size.width, forKey: UserDefaultsKeys.nativePanelWidth.rawValue)
+        } else {
+            UserDefaults.standard.set(size.width, forKey: UserDefaultsKeys.panelWidth.rawValue)
+            UserDefaults.standard.set(size.height, forKey: UserDefaultsKeys.panelHeight.rawValue)
+        }
+    }
+
+    private static func saveOrigin(_ origin: NSPoint) {
+        UserDefaults.standard.set(origin.x, forKey: UserDefaultsKeys.panelX.rawValue)
+        UserDefaults.standard.set(origin.y, forKey: UserDefaultsKeys.panelY.rawValue)
+    }
+
     func windowDidResize(_ notification: Notification) {
         guard !changingContentSize else { return }
         if !isProgrammaticTransition {
             presentationFrame = frame
         }
-        guard !isExpanded, !isStandalone else { return }
-
-        sizeSaveWork?.cancel()
-        let size = contentBoxSize
-        let work = DispatchWorkItem {
-            UserDefaults.standard.set(
-                size.width,
-                forKey: UserDefaultsKeys.panelWidth.rawValue
-            )
-            UserDefaults.standard.set(
-                size.height,
-                forKey: UserDefaultsKeys.panelHeight.rawValue
-            )
+        let isNative = native != nil
+        guard isNative ? inLiveResize : (!isExpanded && !isStandalone) else { return }
+        // Keep the last eligible size even if an automatic expansion happens
+        // before the timer fires. A live drag only retimes one pending save.
+        pendingSize = contentBoxSize
+        if let sizeSaveTimer, sizeSaveTimer.isValid {
+            sizeSaveTimer.fireDate = Date(timeIntervalSinceNow: Constants.sizeSaveDebounce)
+            return
         }
-        sizeSaveWork = work
-        DispatchQueue.main.asyncAfter(
-            deadline: .now() + Constants.sizeSaveDebounce,
-            execute: work
-        )
+        let timer = Timer(timeInterval: Constants.sizeSaveDebounce, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                Self.saveSize(self.pendingSize, native: isNative)
+            }
+        }
+        sizeSaveTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
     }
 
     func windowDidMove(_ notification: Notification) {
@@ -988,23 +1000,19 @@ final class ChatBarPanel: NSPanel, NSWindowDelegate {
         presentationFrame = frame
         guard PanelPosition.current == .rememberLast else { return }
 
-        positionSaveWork?.cancel()
-        let origin = Self.contentOrigin(forPanelOrigin: frame.origin)
-        let work = DispatchWorkItem {
-            UserDefaults.standard.set(
-                origin.x,
-                forKey: UserDefaultsKeys.panelX.rawValue
-            )
-            UserDefaults.standard.set(
-                origin.y,
-                forKey: UserDefaultsKeys.panelY.rawValue
-            )
+        pendingOrigin = Self.contentOrigin(forPanelOrigin: frame.origin)
+        if let positionSaveTimer, positionSaveTimer.isValid {
+            positionSaveTimer.fireDate = Date(timeIntervalSinceNow: Constants.positionSaveDebounce)
+            return
         }
-        positionSaveWork = work
-        DispatchQueue.main.asyncAfter(
-            deadline: .now() + Constants.positionSaveDebounce,
-            execute: work
-        )
+        let timer = Timer(timeInterval: Constants.positionSaveDebounce, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                Self.saveOrigin(self.pendingOrigin)
+            }
+        }
+        positionSaveTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
     }
 
     // MARK: - Keyboard Handling
@@ -1014,6 +1022,10 @@ final class ChatBarPanel: NSPanel, NSWindowDelegate {
         if native?.pickerOpen == true {
             native?.setPickerOpen(false)
             native?.requestFocus()
+            return
+        }
+        if native?.editingMessageID != nil {
+            native?.cancelEditing()
             return
         }
         onRequestDismiss()
@@ -1034,6 +1046,11 @@ final class ChatBarPanel: NSPanel, NSWindowDelegate {
             return true
         }
 
+        if key == "\r", modifiers == [.command, .shift], native != nil {
+            AppCoordinator.shared.expandToMainWindow()
+            return true
+        }
+
         if key == "r", modifiers == [.command] {
             if let native { native.refresh() } else { webViewModel?.reload() }
             return true
@@ -1049,6 +1066,11 @@ final class ChatBarPanel: NSPanel, NSWindowDelegate {
 
         if key == "n", modifiers == [.command, .shift] {
             if let native { native.toggleTemporary() } else { webViewModel?.startOrExitPrivateChat() }
+            return true
+        }
+
+        if key == "f", modifiers == [.command], native != nil {
+            AppCoordinator.shared.searchNativeChats()
             return true
         }
 
@@ -1127,6 +1149,8 @@ extension ChatBarPanel {
     struct Constants {
         /// Vertical inset above the Dock for the bottom panel positions.
         static let dockOffset: CGFloat = 50
+        static let nativeDefaultWidth: CGFloat = 488
+        static let nativeMinWidth: CGFloat = 384
         static let defaultWidth: CGFloat = 620
         static let defaultHeight: CGFloat = 200
         static let minWidth: CGFloat = 440
@@ -1137,16 +1161,16 @@ extension ChatBarPanel {
         static let chromeExpansion: CGFloat = glassRimWidth * 2
         static let cornerRadius: CGFloat = 30
         static let innerCornerRadius: CGFloat = cornerRadius - glassRimWidth
-        static let privateChatTintColor = NSColor.systemPurple.withAlphaComponent(0.50)
+        static let privateChatTintColor = PrivateChatStyle.panelTint
 
-        static func normalChatTintColor(for provider: LLMProvider) -> NSColor {
+        static func normalChatTintColor(for provider: LLMProvider, native: Bool = false) -> NSColor {
             switch provider {
             case .gemini:
-                return NSColor.systemBlue.withAlphaComponent(0.10)
+                return NSColor.systemBlue.withAlphaComponent(native ? 0.39 : 0.10)
             case .claude:
-                return NSColor.systemOrange.withAlphaComponent(0.10)
+                return NSColor.systemOrange.withAlphaComponent(native ? 0.42 : 0.10)
             case .chatgpt:
-                return NSColor.systemTeal.withAlphaComponent(0.10)
+                return NSColor.white.withAlphaComponent(native ? 0.31 : 0.10)
             }
         }
         static let expandedScreenRatio: CGFloat = 0.7

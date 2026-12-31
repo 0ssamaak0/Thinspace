@@ -41,31 +41,42 @@ final class AgentCatalog {
 
     subscript(provider: LLMProvider) -> AgentInfo { clients[provider] ?? AgentInfo() }
 
-    func refreshAll() { for provider in LLMProvider.allCases { refresh(provider) } }
+    deinit {
+        for check in checks.values { check.cancel() }
+    }
+
+    func refreshAll() {
+        // Opening setup can overlap startup. Let ongoing model discovery finish.
+        for provider in LLMProvider.allCases where checks[provider] == nil { refresh(provider) }
+    }
 
     func refresh(_ provider: LLMProvider, includingModels: Bool = false) {
         checks[provider]?.cancel()
         let previous = clients[provider]
-        clients[provider] = AgentInfo(executable: previous?.executable, version: previous?.version ?? "",
-                                      models: previous?.models ?? [])
+        if previous?.availability != .checking {
+            clients[provider] = AgentInfo(executable: previous?.executable, version: previous?.version ?? "",
+                                          models: previous?.models ?? [])
+        }
         let workspace = workspace, inspectClient = inspectClient
         checks[provider] = Task { [weak self] in
+            guard !Task.isCancelled else { return }
             let client = AgentProcess()
+            var displayed: AgentInfo
             do {
                 let info = try await client.work {
                     try inspectClient(provider, workspace, client, includingModels)
                 }
-                guard !Task.isCancelled else { return }
-                var displayed = info
+                displayed = info
                 if !includingModels, info.availability == .ready, info.executable == previous?.executable {
                     displayed.models = previous?.models ?? []
                     displayed.modelError = previous?.modelError
                 }
-                self?.clients[provider] = displayed
             } catch {
-                guard !Task.isCancelled else { return }
-                self?.clients[provider] = AgentInfo(availability: .failed("Couldn’t check CLI"))
+                displayed = AgentInfo(availability: .failed("Couldn’t check CLI"))
             }
+            guard !Task.isCancelled, let self else { return }
+            self.checks[provider] = nil
+            self.clients[provider] = displayed
         }
     }
 
@@ -179,20 +190,25 @@ final class AgentCatalog {
     nonisolated static func agyModels(_ output: String) -> [AgentModel] {
         let levels = ["none", "low", "medium", "high", "xhigh", "max"]
         var result: [AgentModel] = []
+        var indices: [String: Int] = [:]
         for line in output.split(whereSeparator: \.isNewline) {
             let parts = line.split(separator: "\t", maxSplits: 1)
             guard parts.count == 2, !parts[0].isEmpty, !parts[0].contains(where: \.isWhitespace) else { continue }
             let id = String(parts[0]), name = String(parts[1]).trimmingCharacters(in: .whitespaces)
             let level = levels.first { id.hasSuffix("-" + $0) && name.lowercased().hasSuffix("(\($0))") }
             let base = level.map { String(id.dropLast($0.count + 1)) } ?? id
-            let label = level.map { String(name.dropLast($0.count + 2)).trimmingCharacters(in: .whitespaces) } ?? name
-            if !result.contains(where: { $0.id == base }) {
+            let index = indices[base] ?? result.count
+            if index == result.count {
+                indices[base] = index
+                let label = level.map { String(name.dropLast($0.count + 2)).trimmingCharacters(in: .whitespaces) } ?? name
                 result.append(AgentModel(id: base, name: label, isDefault: result.isEmpty))
             }
-            guard let level, let index = result.firstIndex(where: { $0.id == base }) else { continue }
+            guard let level else { continue }
             result[index].variants[level] = id
-            result[index].efforts = levels.filter { result[index].variants[$0] != nil }
             if result[index].defaultEffort == nil { result[index].defaultEffort = level }
+        }
+        for index in result.indices where !result[index].variants.isEmpty {
+            result[index].efforts = levels.filter { result[index].variants[$0] != nil }
         }
         return result
     }

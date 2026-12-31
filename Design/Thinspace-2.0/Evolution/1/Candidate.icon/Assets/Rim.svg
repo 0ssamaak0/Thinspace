@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="dispersion" x1="0" y1="0.5" x2="1" y2="0.5">
+      <stop offset="0" stop-color="#332259"/>
+      <stop offset="0.1" stop-color="#585cff"/>
+      <stop offset="0.17" stop-color="#28e9ff"/>
+      <stop offset="0.27" stop-color="#dbffbe"/>
+      <stop offset="0.32" stop-color="#ffd385"/>
+      <stop offset="0.4" stop-color="#ff95bf"/>
+      <stop offset="0.52" stop-color="#8976ff"/>
+      <stop offset="0.71" stop-color="#30c7ff"/>
+      <stop offset="0.8" stop-color="#74ffde"/>
+      <stop offset="0.88" stop-color="#73a9ef"/>
+      <stop offset="1" stop-color="#4c48df"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#dispersion)" d="M 279 367 H 342 A 30 30 0 0 1 372 397 V 627 A 30 30 0 0 1 342 657 H 279 A 145 145 0 0 1 134 512 A 145 145 0 0 1 279 367 Z
+      M 490 367 H 745 A 145 145 0 0 1 890 512 A 145 145 0 0 1 745 657 H 490 A 30 30 0 0 1 460 627 V 397 A 30 30 0 0 1 490 367 Z"/>
+</svg>

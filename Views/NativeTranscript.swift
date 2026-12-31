@@ -5,49 +5,65 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct NativeTranscript: View {
-    let messages: [ChatMessage]
+    let chat: NativeChat
+    let workspace: NativeWorkspace
+    let presented: Bool
+    private var messages: [ChatMessage] { chat.messages }
     let provider: LLMProvider
     let compact: Bool
     let isResponding: Bool
     let status: String
+    var onEdit: ((UUID) -> Void)? = nil
 
-    @State private var scrollPosition = ScrollPosition(edge: .bottom)
-    @State private var scrollPhase = ScrollPhase.idle
-    @State private var followsLatest = true
+    @AppStorage(NativeTextSize.key) private var bodyPoints = NativeTextSize.defaultSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private var points: CGFloat { CGFloat(NativeTextSize.clamped(bodyPoints)) }
+    private var turnSpacing: CGFloat { compact ? points : points + 8 }
+    @State private var cache = NativeReplyCache()
+    @State private var parser = NativeMarkdownParser()
+    @State private var demos = NativeDemoSession()
     @State private var previewURL: URL?
 
     private var statusText: String {
         let label = status.trimmingCharacters(in: .whitespacesAndNewlines)
-        return isResponding && label.isEmpty ? "Responding…" : label
+        guard isResponding else { return label }
+        // The growing answer already signals progress. Keep tool activity visible.
+        if label.isEmpty || label == "Responding…" || label == "Replying…" {
+            if let reply = messages.last, reply.role == .assistant,
+               !reply.attachments.isEmpty || reply.text.contains(where: { !$0.isWhitespace }) {
+                return ""
+            }
+            return "Responding…"
+        }
+        return label
     }
 
     var body: some View {
-        let label = statusText
-        VStack(spacing: 0) {
-            if messages.isEmpty {
+        Group {
+            if messages.isEmpty && statusText.isEmpty {
                 emptyState
             } else {
                 transcript
             }
-            if !label.isEmpty {
-                responseStatus(label)
-            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .environment(demos)
         .quickLookPreview($previewURL)
-        .onChange(of: messages.first?.id) {
-            previewURL = nil
-            scrollToLatest()
-        }
+        .onDisappear { demos.close() }
+        .onChange(of: presented) { if !presented { demos.close() } }
+        .onChange(of: messages.first?.id) { previewURL = nil }
     }
 
     private var transcript: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: compact ? 15 : 23) {
-                ForEach(messages) { message in
-                    NativeTranscriptRow(message: message, provider: provider, compact: compact) { url in
-                        previewURL = url
-                    }
+            LazyVStack(alignment: .leading, spacing: 0) {
+                ForEach(cache.items(for: messages, responding: isResponding)) { item in
+                    row(item.message, block: item.block, first: item.first,
+                        last: item.last, streaming: item.streaming)
+                }
+                let label = statusText
+                if !label.isEmpty {
+                    responseStatus(label)
                 }
             }
             .frame(maxWidth: 740)
@@ -55,37 +71,33 @@ struct NativeTranscript: View {
             .frame(maxWidth: .infinity)
             .padding(.vertical, compact ? 12 : 24)
         }
-        .defaultScrollAnchor(.bottom, for: .initialOffset)
-        .scrollPosition($scrollPosition)
-        .onScrollGeometryChange(for: TranscriptViewport.self) {
-            TranscriptViewport($0)
-        } action: { previous, current in
-            updateScroll(from: previous, to: current)
-        }
-        .onScrollPhaseChange { _, phase in
-            scrollPhase = phase
-            if phase == .idle && followsLatest && scrollPosition.isPositionedByUser {
-                scrollPosition.scrollTo(edge: .bottom)
-            }
-        }
-        .overlay(alignment: .bottomTrailing) {
-            if !followsLatest {
-                Button("Jump to Latest", systemImage: "arrow.down", action: scrollToLatest)
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .background(.regularMaterial, in: .capsule)
-                    .padding(12)
-            }
-        }
+        .modifier(TranscriptScrolling(firstID: messages.first?.id, compact: compact))
+    }
+
+    private func row(_ message: ChatMessage, block: NativeReplyBlock?, first: Bool,
+                     last: Bool, streaming: Bool) -> some View {
+        // Only the header needs the entire reply for Copy. A reused section
+        // should not keep an older snapshot of a growing answer alive.
+        var rowMessage = message
+        if !first { rowMessage.text = "" }
+        rowMessage.documents = nil
+        return NativeTranscriptRow(
+            message: rowMessage, block: block, parser: parser, first: first, last: last,
+            streaming: streaming, points: points,
+            workspace: workspace, chatID: chat.id, provider: provider,
+            compact: compact, onEdit: message.role == .user ? onEdit : nil,
+            editDisabled: message.role == .user && isResponding,
+            preview: { [preview = $previewURL] in preview.wrappedValue = $0 }
+        )
+        .equatable()
+        .padding(.top, first ? (message.id == messages.first?.id ? 0 : turnSpacing) : points * 0.75)
     }
 
     private var emptyState: some View {
         VStack(spacing: compact ? 7 : 12) {
-            Image(systemName: "terminal")
-                .font(.system(size: compact ? 19 : 27, weight: .medium))
-                .foregroundStyle(.secondary)
+            ProviderMark(provider: provider, size: compact ? 22 : 32)
                 .accessibilityHidden(true)
-            Text(provider.cliName)
+            Text(provider.nativeName)
                 .font(compact ? .headline : .title2.weight(.semibold))
                 .accessibilityAddTraits(.isHeader)
         }
@@ -94,22 +106,64 @@ struct NativeTranscript: View {
     }
 
     private func responseStatus(_ label: String) -> some View {
-        HStack(spacing: 7) {
+        HStack(spacing: 6) {
             if isResponding {
-                ProgressView()
-                    .controlSize(.mini)
+                ProviderMark(provider: provider, size: max(16, points))
                     .accessibilityHidden(true)
             }
             Text(label)
                 .lineLimit(1)
                 .help(label)
+            if isResponding && !reduceMotion {
+                ProgressView()
+                    .progressViewStyle(.circular)
+                    .controlSize(.mini)
+                    .tint(provider.surfaceTint)
+                    .accessibilityHidden(true)
+            }
         }
-        .font(.caption)
+        .font(.system(size: max(13, points * 0.76), weight: .medium))
         .foregroundStyle(.secondary)
-        .frame(maxWidth: 740, alignment: .leading)
-        .padding(.horizontal, compact ? 14 : 32)
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 7)
+        .padding(.top, messages.isEmpty ? 0 : turnSpacing)
+    }
+}
+
+// Keep scroll updates local so changing the jump button does not rebuild the item list.
+private struct TranscriptScrolling: ViewModifier {
+    let firstID: UUID?
+    let compact: Bool
+    @State private var scrollPosition = ScrollPosition(edge: .bottom)
+    @State private var scrollPhase = ScrollPhase.idle
+    @State private var followsLatest = true
+
+    func body(content: Content) -> some View {
+        content
+            .defaultScrollAnchor(.bottom, for: .initialOffset)
+            .scrollPosition($scrollPosition)
+            .onChange(of: firstID) { scrollToLatest() }
+            .onScrollGeometryChange(for: TranscriptViewport.self) {
+                TranscriptViewport($0)
+            } action: { previous, current in
+                updateScroll(from: previous, to: current)
+            }
+            .onScrollPhaseChange { _, phase in
+                scrollPhase = phase
+                if phase == .idle && followsLatest && scrollPosition.isPositionedByUser {
+                    scrollPosition.scrollTo(edge: .bottom)
+                }
+            }
+            .overlay(alignment: .bottomTrailing) {
+                if !followsLatest {
+                    Button("Jump to Latest", systemImage: "arrow.down", action: scrollToLatest)
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.glass)
+                        .buttonBorderShape(.circle)
+                        .controlSize(.large)
+                        .help("Jump to Latest")
+                        .padding(.trailing, compact ? 14 : 32)
+                        .padding(.bottom, 12)
+                }
+            }
     }
 
     private func scrollToLatest() {
@@ -127,7 +181,8 @@ struct NativeTranscript: View {
         // Only a move toward older content should disengage following.
         if offsetChange < -0.5 && (userScrolling || (!changedExtent && scrollPosition.isPositionedByUser)) {
             if current.remaining > 1 && followsLatest { followsLatest = false }
-        } else if current.remaining <= 1 || (current.remaining <= 20 && offsetChange > 0) {
+        } else if current.remaining <= 1 ||
+                    (current.remaining <= 20 && offsetChange > 0 && (userScrolling || !changedExtent)) {
             if !followsLatest { followsLatest = true }
         } else if changedExtent && followsLatest && !userScrolling {
             scrollPosition.scrollTo(edge: .bottom)
@@ -149,11 +204,35 @@ private struct TranscriptViewport: Equatable {
     }
 }
 
-private struct NativeTranscriptRow: View {
+private struct NativeTranscriptRow: View, Equatable {
     let message: ChatMessage
+    let block: NativeReplyBlock?
+    let parser: NativeMarkdownParser
+    let first: Bool
+    let last: Bool
+    let streaming: Bool
+    let points: CGFloat
+    let workspace: NativeWorkspace
+    let chatID: UUID
     let provider: LLMProvider
     let compact: Bool
+    let onEdit: ((UUID) -> Void)?
+    let editDisabled: Bool
     let preview: (URL) -> Void
+
+    @Environment(NativeDemoSession.self) private var demos
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    // Do not re-create all the link, selection and layout machinery for
+    // earlier sections merely because a different part of this answer grew.
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        guard lhs.message.id == rhs.message.id, lhs.points == rhs.points, lhs.block == rhs.block,
+              lhs.first == rhs.first, lhs.last == rhs.last, lhs.streaming == rhs.streaming,
+              lhs.editDisabled == rhs.editDisabled, (lhs.onEdit == nil) == (rhs.onEdit == nil),
+              lhs.compact == rhs.compact, lhs.provider == rhs.provider else { return false }
+        return lhs.message == rhs.message
+    }
 
     private var fromUser: Bool { message.role == .user }
     private var localFiles: [URL] {
@@ -165,29 +244,73 @@ private struct NativeTranscriptRow: View {
 
     var body: some View {
         VStack(alignment: fromUser ? .trailing : .leading, spacing: 5) {
-            roleLabel.contextMenu {
-                if !message.text.isEmpty { copyMessageButton }
-            }
-
-            VStack(alignment: .leading, spacing: 8) {
-                if !message.text.isEmpty {
-                    NativeMessageBody(text: message.text, markdown: !fromUser)
-                        .equatable()
-                        .environment(\.openURL, OpenURLAction(handler: openLink))
+            if first {
+                HStack(spacing: 2) {
+                    if !fromUser { roleLabel.padding(.trailing, 3) }
+                    if !message.text.isEmpty, !streaming {
+                        TranscriptCopyButton(label: fromUser ? "Copy Your Message" : "Copy Message", iconOnly: true) {
+                            TranscriptCopyButton.copy(message.text)
+                        }
+                    }
+                    if let onEdit {
+                        Button { onEdit(message.id) } label: {
+                            Image(systemName: "pencil")
+                                .frame(width: 24, height: 24)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Edit Message")
+                        .help(editDisabled ? "Editing is available when the reply finishes" : "Edit Message")
+                        .disabled(editDisabled)
+                    }
+                    if fromUser { roleLabel.padding(.leading, 3) }
                 }
-                if !localFiles.isEmpty {
-                    attachmentGrid
+                // Keep the first line still when Copy appears after streaming.
+                .frame(minHeight: 24)
+                .font(.system(size: max(13, points * 0.76), weight: .medium))
+                .foregroundStyle(contrast == .increased ? Color.primary : Color.secondary)
+                .contextMenu { messageActions }
+            }
+            VStack(alignment: fromUser ? .trailing : .leading, spacing: 12) {
+                if fromUser, !message.text.isEmpty {
+                    Text(verbatim: message.text)
+                        .font(.system(size: points))
+                        .lineSpacing(3)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else if let block {
+                    if !streaming, let html = block.htmlDocument {
+                        NativeHTMLCard(item: NativeDemo(html: html, message: message.id, offset: block.id),
+                                       compact: compact, points: points)
+                    } else {
+                        NativeMessageBody(block: block, parser: parser, points: points,
+                                          streaming: streaming && (last || block.fence?.artifactName != nil))
+                            .equatable()
+                            .environment(\.openURL, OpenURLAction(handler: openLink))
+                    }
+                }
+                if last, !message.attachments.isEmpty {
+                    let files = localFiles
+                    if !files.isEmpty { attachmentGrid(files) }
                 }
             }
             .padding(.horizontal, fromUser ? 11 : 0)
             .padding(.vertical, fromUser ? 8 : 0)
             .background {
                 if fromUser {
-                    RoundedRectangle(cornerRadius: 12).fill(Color(nsColor: .quaternaryLabelColor))
+                    RoundedRectangle(cornerRadius: 14)
+                        .fill(provider.surfaceTint.opacity(0.10))
+                        .overlay {
+                            if contrast == .increased {
+                                RoundedRectangle(cornerRadius: 14)
+                                    .strokeBorder(.primary.opacity(0.5))
+                            }
+                        }
+                        .contextMenu { messageActions }
                 }
             }
         }
-        .padding(fromUser ? .leading : .trailing, compact ? 20 : 74)
+        .padding(.leading, fromUser ? (compact ? 20 : 74) : 0)
         .frame(maxWidth: .infinity, alignment: fromUser ? .trailing : .leading)
     }
 
@@ -195,41 +318,60 @@ private struct NativeTranscriptRow: View {
         Group {
             if message.isError {
                 Label("Error", systemImage: "exclamationmark.triangle")
-                    .foregroundStyle(.red)
+                    .foregroundStyle(contrast == .increased ? Color.primary : Color.red)
+            } else if fromUser {
+                Text("You")
+                    .fontWeight(.semibold)
             } else {
-                Text(fromUser ? "You" : provider.cliName)
-                    .foregroundStyle(.secondary)
+                HStack(spacing: 6) {
+                    ProviderMark(provider: provider, size: max(16, points))
+                        .accessibilityHidden(true)
+                    Text(provider.nativeName)
+                        .fontWeight(.semibold)
+                        .foregroundStyle(contrast == .increased ? .primary : provider.labelColor(in: scheme))
+                }
+                .accessibilityElement(children: .combine)
             }
         }
-        .font(.caption.weight(.semibold))
+        .accessibilityAddTraits(.isHeader)
     }
 
-    @ViewBuilder private var attachmentGrid: some View {
+    @ViewBuilder private func attachmentGrid(_ files: [URL]) -> some View {
         if fromUser {
             let maxTileWidth: CGFloat = compact ? 142 : 176
             let columns = [GridItem(.adaptive(minimum: compact ? 106 : 132, maximum: maxTileWidth), spacing: 8)]
-            let maxWidth = CGFloat(localFiles.count) * (maxTileWidth + 8) - 8
+            let maxWidth = CGFloat(files.count) * (maxTileWidth + 8) - 8
             LazyVGrid(columns: columns, alignment: .trailing, spacing: 8) {
-                attachments
+                attachments(files)
             }
             .frame(maxWidth: maxWidth)
         } else {
-            VStack(alignment: .leading, spacing: 8) { attachments }
-                .frame(maxWidth: compact ? 314 : 418, alignment: .leading)
+            VStack(alignment: .leading, spacing: 10) { attachments(files) }
         }
     }
 
-    private var attachments: some View {
-        ForEach(localFiles.indices, id: \.self) { index in
-            let url = localFiles[index]
-            TranscriptAttachment(url: url, compact: compact, generated: !fromUser) { preview(url) }
+    private func attachments(_ files: [URL]) -> some View {
+        ForEach(files.indices, id: \.self) { index in
+            let url = files[index]
+            if !fromUser, url.pathExtension.lowercased() == "html" {
+                NativeHTMLCard(item: NativeDemo(file: url, workspace: workspace, chatID: message.artifactChatID ?? chatID),
+                               compact: compact, points: points, quickLook: { preview(url) })
+            } else {
+                TranscriptAttachment(url: url, compact: compact, generated: !fromUser) { preview(url) }
+                    .frame(maxWidth: fromUser ? .infinity : (compact ? 314 : 418), alignment: .leading)
+            }
         }
     }
 
-    private var copyMessageButton: some View {
-        Button("Copy Message", systemImage: "doc.on.doc") {
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(message.text, forType: .string)
+    @ViewBuilder private var messageActions: some View {
+        if !message.text.isEmpty {
+            Button("Copy Message", systemImage: "doc.on.doc") {
+                TranscriptCopyButton.copy(message.text)
+            }
+        }
+        if let onEdit {
+            Button("Edit Message", systemImage: "pencil") { onEdit(message.id) }
+                .disabled(editDisabled)
         }
     }
 
@@ -238,7 +380,11 @@ private struct NativeTranscriptRow: View {
             if url.isFileURL { return file.standardizedFileURL == url.standardizedFileURL }
             return url.scheme == nil && url.host == nil && url.path == file.lastPathComponent
         }) {
-            preview(match)
+            if !fromUser, match.pathExtension.lowercased() == "html" {
+                demos.open(NativeDemo(file: match, workspace: workspace, chatID: message.artifactChatID ?? chatID), tab: .source)
+            } else {
+                preview(match)
+            }
             return .handled
         }
         guard let scheme = url.scheme?.lowercased(), ["https", "http"].contains(scheme),
@@ -252,6 +398,7 @@ private struct TranscriptAttachment: View {
     let compact: Bool
     let generated: Bool
     let preview: () -> Void
+    @Environment(\.colorSchemeContrast) private var contrast
     @State private var thumbnail: CGImage?
     @State private var saveFailed = false
 
@@ -261,33 +408,44 @@ private struct TranscriptAttachment: View {
     }
 
     var body: some View {
+        let showsImage = isImage
+        let previewTitle = "Quick Look — " + url.lastPathComponent
         VStack(spacing: 5) {
-            if isImage {
+            if showsImage {
                 Button(action: preview) { imagePreview }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Preview " + url.lastPathComponent)
+                    // The filename provides the same action for keyboard and VoiceOver.
+                    .focusable(false)
+                    .accessibilityHidden(true)
+                    .help(previewTitle)
+                    .task(id: url) { await loadThumbnail() }
+                    .onDisappear { thumbnail = nil }
             }
             HStack(spacing: 7) {
                 Button(action: preview) {
                     HStack(spacing: 6) {
-                        Image(systemName: isImage ? "photo" : "doc")
-                            .foregroundStyle(.secondary)
-                        Text(url.lastPathComponent)
+                        if !showsImage {
+                            Image(systemName: "doc")
+                                .foregroundStyle(.secondary)
+                                .accessibilityHidden(true)
+                        }
+                        Text(verbatim: url.lastPathComponent)
                             .lineLimit(1).truncationMode(.middle)
                     }
                     .font(generated ? .callout.weight(.medium) : .caption)
-                    .frame(maxWidth: .infinity, minHeight: generated ? 26 : 15, alignment: .leading)
+                    .frame(maxWidth: .infinity, minHeight: generated ? 26 : 20, alignment: .leading)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityHint("Opens Quick Look")
-                .help(url.lastPathComponent)
+                .accessibilityLabel(Text(verbatim: previewTitle))
+                .help(previewTitle)
                 if generated {
                     Button(action: saveCopy) {
                         Image(systemName: "arrow.down.to.line")
                             .frame(width: 26, height: 26).contentShape(Rectangle())
                     }
                     .buttonStyle(.borderless)
+                    .fixedSize()
                     .accessibilityLabel("Save a Copy of " + url.lastPathComponent)
                     .help("Save a Copy…")
                 }
@@ -297,7 +455,9 @@ private struct TranscriptAttachment: View {
         .padding(7)
         .background(Color(nsColor: .controlBackgroundColor), in: .rect(cornerRadius: 10))
         .overlay {
-            RoundedRectangle(cornerRadius: 10).strokeBorder(.quaternary).allowsHitTesting(false)
+            RoundedRectangle(cornerRadius: 10)
+                .strokeBorder(contrast == .increased ? .secondary : .quaternary)
+                .allowsHitTesting(false)
         }
         .onDrag { NSItemProvider(object: url as NSURL) }
         .contextMenu {
@@ -314,30 +474,13 @@ private struct TranscriptAttachment: View {
         .alert("Couldn’t save a copy", isPresented: $saveFailed) {
             Button("OK") {}
         } message: { Text("Check that the original file is available and the destination is writable.") }
-        .task(id: url) { await loadThumbnail() }
     }
 
     private func saveCopy() {
-        let panel = NSSavePanel()
-        panel.nameFieldStringValue = url.lastPathComponent
-        panel.canCreateDirectories = true
-        if let type = UTType(filenameExtension: url.pathExtension) { panel.allowedContentTypes = [type] }
         let source = url
-        let completion: (NSApplication.ModalResponse) -> Void = { response in
-            guard response == .OK, let target = panel.url else { return }
-            Task {
-                do {
-                    try await Task.detached(priority: .userInitiated) {
-                        try NativeArtifacts.export(source, to: target)
-                    }.value
-                } catch { saveFailed = true }
-            }
-        }
-        if let host = NSApp.keyWindow {
-            panel.beginSheetModal(for: host, completionHandler: completion)
-        } else {
-            panel.begin(completionHandler: completion)
-        }
+        TranscriptExport.save(name: source.lastPathComponent, write: { destination in
+            try NativeArtifacts.export(source, to: destination)
+        }, failure: { saveFailed = true })
     }
 
     private var imagePreview: some View {
@@ -359,8 +502,8 @@ private struct TranscriptAttachment: View {
     }
 
     private func loadThumbnail() async {
+        guard !Task.isCancelled else { return }
         thumbnail = nil
-        guard isImage else { return }
         let file = url
         let dimension = generated ? 850 : 360
         let decode = Task.detached(priority: .utility) { Self.downsample(file, size: dimension) }
@@ -374,9 +517,11 @@ private struct TranscriptAttachment: View {
 
     private nonisolated static func downsample(_ url: URL, size: Int) -> CGImage? {
         guard !Task.isCancelled,
-              let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary)
+              let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
+              !Task.isCancelled
         else { return nil }
         let options = [
+            kCGImageSourceShouldCacheImmediately: true,
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceThumbnailMaxPixelSize: size

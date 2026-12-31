@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <radialGradient id="sunlight">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="1"/>
+      <stop offset="0.27" stop-color="#fffddc" stop-opacity="1"/>
+      <stop offset="0.46" stop-color="#fff589" stop-opacity="1"/>
+      <stop offset="0.68" stop-color="#ffc41f" stop-opacity="1"/>
+      <stop offset="0.91" stop-color="#ff7b00" stop-opacity="1"/>
+      <stop offset="1" stop-color="#ff9817" stop-opacity="1"/>
+    </radialGradient>
+  </defs>
+  <path fill="url(#sunlight)" d="M 346 380.93 A 24.43 22 0 0 0 312.12 361.706 A 191 172 0 0 0 312.12 662.294 A 24.43 22 0 0 0 346 643.07 Z M 464 380.93 A 24.43 22 0 0 1 497.88 361.706 A 191 172 0 0 1 497.88 662.294 A 24.43 22 0 0 1 464 643.07 Z"/>
+</svg>

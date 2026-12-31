@@ -1,0 +1,249 @@
+{
+  "features": [
+    "refractivity"
+  ],
+  "fill-specializations": [
+    {
+      "value": {
+        "linear-gradient": [
+          "extended-srgb:0.49020,0.63529,1.00000,1.00000",
+          "extended-srgb:0.14510,0.07059,0.57647,1.00000"
+        ],
+        "orientation": {
+          "start": {
+            "x": 0.26,
+            "y": 0
+          },
+          "stop": {
+            "x": 0.74,
+            "y": 1
+          }
+        }
+      }
+    },
+    {
+      "appearance": "dark",
+      "value": {
+        "linear-gradient": [
+          "extended-srgb:0.13725,0.13333,0.25098,1.00000",
+          "extended-srgb:0.03137,0.02745,0.09020,1.00000"
+        ],
+        "orientation": {
+          "start": {
+            "x": 0.26,
+            "y": 0
+          },
+          "stop": {
+            "x": 0.74,
+            "y": 1
+          }
+        }
+      }
+    }
+  ],
+  "groups": [
+    {
+      "name": "Caret",
+      "layers": [
+        {
+          "image-name": "Caret.svg",
+          "name": "Caret",
+          "fill-specializations": [
+            {
+              "value": {
+                "solid": "extended-srgb:1.00000,1.00000,1.00000,1.00000"
+              }
+            },
+            {
+              "appearance": "dark",
+              "value": {
+                "solid": "extended-srgb:1.00000,1.00000,1.00000,1.00000"
+              }
+            },
+            {
+              "appearance": "tinted",
+              "value": {
+                "solid": "extended-srgb:1.00000,1.00000,1.00000,1.00000"
+              }
+            }
+          ]
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.42
+      },
+      "translucency": {
+        "enabled": false,
+        "value": 0.5
+      }
+    },
+    {
+      "blur-material": 0.5,
+      "layers": [
+        {
+          "image-name": "Reply.svg",
+          "name": "Reply",
+          "glass": true,
+          "fill-specializations": [
+            {
+              "value": {
+                "linear-gradient": [
+                  "extended-srgb:0.97647,0.79216,1.00000,1.00000",
+                  "extended-srgb:0.54902,0.35686,1.00000,1.00000"
+                ],
+                "orientation": {
+                  "start": {
+                    "x": 0.26,
+                    "y": 0
+                  },
+                  "stop": {
+                    "x": 0.74,
+                    "y": 1
+                  }
+                }
+              }
+            },
+            {
+              "appearance": "dark",
+              "value": {
+                "linear-gradient": [
+                  "extended-srgb:1.00000,0.80000,1.00000,1.00000",
+                  "extended-srgb:0.66667,0.35294,1.00000,1.00000"
+                ],
+                "orientation": {
+                  "start": {
+                    "x": 0.26,
+                    "y": 0
+                  },
+                  "stop": {
+                    "x": 0.74,
+                    "y": 1
+                  }
+                }
+              }
+            },
+            {
+              "appearance": "tinted",
+              "value": {
+                "solid": "extended-srgb:0.86275,0.86275,0.86275,1.00000"
+              }
+            }
+          ]
+        }
+      ],
+      "lighting": "combined",
+      "name": "Reply",
+      "refractivity": {
+        "depth": 0.55,
+        "enabled": true,
+        "strength": 0.62
+      },
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.48
+      },
+      "specular": true,
+      "translucency-specializations": [
+        {
+          "value": {
+            "enabled": true,
+            "value": 0.59
+          }
+        },
+        {
+          "appearance": "dark",
+          "value": {
+            "enabled": true,
+            "value": 0.51
+          }
+        }
+      ]
+    },
+    {
+      "blur-material": 0.5,
+      "layers": [
+        {
+          "image-name": "Prompt.svg",
+          "name": "Prompt",
+          "glass": true,
+          "fill-specializations": [
+            {
+              "value": {
+                "linear-gradient": [
+                  "extended-srgb:1.00000,1.00000,1.00000,1.00000",
+                  "extended-srgb:0.32157,0.91765,1.00000,1.00000"
+                ],
+                "orientation": {
+                  "start": {
+                    "x": 0.26,
+                    "y": 0
+                  },
+                  "stop": {
+                    "x": 0.74,
+                    "y": 1
+                  }
+                }
+              }
+            },
+            {
+              "appearance": "dark",
+              "value": {
+                "linear-gradient": [
+                  "extended-srgb:0.53333,0.93333,1.00000,1.00000",
+                  "extended-srgb:0.27059,0.35294,1.00000,1.00000"
+                ],
+                "orientation": {
+                  "start": {
+                    "x": 0.26,
+                    "y": 0
+                  },
+                  "stop": {
+                    "x": 0.74,
+                    "y": 1
+                  }
+                }
+              }
+            },
+            {
+              "appearance": "tinted",
+              "value": {
+                "solid": "extended-srgb:0.57255,0.57255,0.57255,1.00000"
+              }
+            }
+          ]
+        }
+      ],
+      "lighting": "combined",
+      "name": "Prompt",
+      "refractivity": {
+        "depth": 0.55,
+        "enabled": true,
+        "strength": 0.62
+      },
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.48
+      },
+      "specular": true,
+      "translucency-specializations": [
+        {
+          "value": {
+            "enabled": true,
+            "value": 0.59
+          }
+        },
+        {
+          "appearance": "dark",
+          "value": {
+            "enabled": true,
+            "value": 0.51
+          }
+        }
+      ]
+    }
+  ],
+  "supported-platforms": {
+    "squares": "shared"
+  }
+}

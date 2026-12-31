@@ -98,7 +98,7 @@ final class AgentAttachmentTool: Sendable {
             autoreleasepool {
                 guard let request = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? AgentJSON,
                       let response = response(to: request, files: files),
-                      var data = try? JSONSerialization.data(withJSONObject: response),
+                      var data = try? JSONSerialization.data(withJSONObject: response, options: .withoutEscapingSlashes),
                       FileManager.default.fileExists(atPath: manifest.path) else { return }
                 data.append(10)
                 try? FileHandle.standardOutput.write(contentsOf: data)

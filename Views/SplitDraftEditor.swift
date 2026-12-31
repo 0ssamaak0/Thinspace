@@ -11,7 +11,8 @@ struct SplitDraftEditor: NSViewRepresentable {
     let composer: NativeComposer
     let providerName: String
     let presented: Bool
-    let accent: NSColor
+    var heightLimit: CGFloat = Editor.maxHeight
+    var onFocusChange: ((Bool) -> Void)? = nil
 
     func makeCoordinator() -> Measurement { Measurement() }
 
@@ -35,6 +36,8 @@ struct SplitDraftEditor: NSViewRepresentable {
         editor.focusRingType = .none
         editor.font = Editor.draftFont
         editor.textColor = .labelColor
+        // Provider tints can disappear against either appearance of the glass.
+        editor.insertionPointColor = .labelColor
         editor.defaultParagraphStyle = Editor.paragraph
         editor.allowsUndo = true
         editor.isAutomaticQuoteSubstitutionEnabled = false
@@ -42,7 +45,6 @@ struct SplitDraftEditor: NSViewRepresentable {
         editor.isAutomaticTextReplacementEnabled = false
         editor.delegate = editor
         editor.registerForDraggedTypes(editor.acceptableDragTypes)
-        editor.setAccessibilityHelp("Press Return to send. Press Shift-Return for a new line.")
         scroll.documentView = editor
         return scroll
     }
@@ -50,14 +52,20 @@ struct SplitDraftEditor: NSViewRepresentable {
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         guard let editor = scroll.documentView as? Editor else { return }
         // Don't flash a scroll thumb in the empty field on every summon.
-        let needsScroller = (composer.text as NSString).length > 0 &&
-            context.coordinator.height(for: composer.text, width: max(1, scroll.bounds.width)) >= Editor.maxHeight
+        let needsScroller = !composer.text.isEmpty &&
+            context.coordinator.height(for: composer.text, width: max(1, scroll.bounds.width)) >= heightLimit
         if scroll.hasVerticalScroller != needsScroller { scroll.hasVerticalScroller = needsScroller }
         editor.composer = composer
-        editor.setAccessibilityLabel("Message \(providerName)")
-        editor.insertionPointColor = accent
+        editor.onFocusChange = onFocusChange
+        if editor.isEditable != context.environment.isEnabled {
+            editor.isEditable = context.environment.isEnabled
+            editor.isSelectable = context.environment.isEnabled
+        }
+        let editing = composer.editingMessageID != nil
+        editor.configureAccessibility(provider: providerName, editing: editing)
+        let loadingEdit = editing && editor.draftRevision != composer.draftRevision
         editor.apply(text: composer.text, selection: composer.selection, revision: composer.draftRevision)
-        if presented && (!editor.presented || editor.lastFocus != composer.focusRequest) {
+        if presented && (loadingEdit || !editor.presented || editor.lastFocus != composer.focusRequest) {
             editor.requestFocus()
         }
         editor.presented = presented
@@ -67,7 +75,7 @@ struct SplitDraftEditor: NSViewRepresentable {
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context) -> CGSize? {
         guard let width = proposal.width, width.isFinite else { return nil }
         let height = context.coordinator.height(for: composer.text, width: max(1, width))
-        return CGSize(width: width, height: height)
+        return CGSize(width: width, height: min(height, heightLimit))
     }
 
     /// AppKit still has the previous width during SwiftUI's layout pass.
@@ -77,6 +85,9 @@ struct SplitDraftEditor: NSViewRepresentable {
         private let storage = NSTextStorage()
         private let layout = NSLayoutManager()
         private let container = NSTextContainer()
+        private var measuredText = ""
+        private var measuredHeight = Editor.lineHeight
+        private var fillsAllLines = false
 
         init() {
             container.lineFragmentPadding = 0
@@ -85,19 +96,44 @@ struct SplitDraftEditor: NSViewRepresentable {
         }
 
         func height(for text: String, width: CGFloat) -> CGFloat {
-            let value = text.last?.isNewline == true ? text + " " : text
-            if storage.string != value {
+            // SwiftUI can ask for the same measurement repeatedly during a
+            // glass transition. Avoid bridging the TextKit storage each time.
+            if measuredText != text {
+                measuredText = text
+                // Four hard breaks guarantee the cap at every width. Bound
+                // the scan so a long single paragraph still goes to TextKit.
+                let wasFull = fillsAllLines
+                fillsAllLines = Self.hasFourBreaks(text)
+                if fillsAllLines {
+                    if !wasFull { storage.mutableString.setString("") }
+                    return Editor.maxHeight
+                }
+                let value = text.last?.isNewline == true ? text + " " : text
                 storage.setAttributedString(NSAttributedString(
                     string: value,
                     attributes: [.font: Editor.draftFont, .paragraphStyle: Editor.paragraph]
                 ))
+            } else if fillsAllLines {
+                return Editor.maxHeight
+            } else if container.size.width == width {
+                return measuredHeight
             }
             if container.size.width != width {
                 container.size = NSSize(width: width, height: Editor.maxHeight + Editor.lineHeight)
             }
             layout.ensureLayout(for: container)
             let height = ceil(layout.usedRect(for: container).height)
-            return min(Editor.maxHeight, max(Editor.lineHeight, height))
+            measuredHeight = min(Editor.maxHeight, max(Editor.lineHeight, height))
+            return measuredHeight
+        }
+
+        private static func hasFourBreaks(_ text: String) -> Bool {
+            var breaks = 0
+            for byte in text.utf8.prefix(4096) where byte == 10 {
+                breaks += 1
+                if breaks == 4 { return true }
+            }
+            return false
         }
     }
 
@@ -114,14 +150,51 @@ struct SplitDraftEditor: NSViewRepresentable {
         }()
 
         weak var composer: NativeComposer?
+        var onFocusChange: ((Bool) -> Void)?
+        private var accessibilityPrompt: String?
         private let drop = SplitDropTarget()
         var presented = false
         var lastFocus: Int?
         private var applying = false
-        private var draftRevision: Int?
+        private var focusReportPending = false
+        private(set) var draftRevision: Int?
+        private var beganWithMarkedText = false
         private var insertingLineBreak = false
         private let draftUndo = UndoManager()
         override var undoManager: UndoManager? { draftUndo }
+
+        func configureAccessibility(provider: String, editing: Bool) {
+            let prompt = editing ? "Edit message to \(provider)" : "Message \(provider)"
+            guard prompt != accessibilityPrompt else { return }
+            accessibilityPrompt = prompt
+            setAccessibilityLabel(prompt)
+            setAccessibilityHelp(editing
+                ? "Press Return to resubmit, Shift-Return for a new line, or Escape to cancel editing."
+                : "Press Return to send. Press Shift-Return for a new line.")
+        }
+
+        override func becomeFirstResponder() -> Bool {
+            guard super.becomeFirstResponder() else { return false }
+            reportFocusChange()
+            return true
+        }
+
+        override func resignFirstResponder() -> Bool {
+            guard super.resignFirstResponder() else { return false }
+            reportFocusChange()
+            return true
+        }
+
+        private func reportFocusChange() {
+            // The window finishes updating firstResponder after these callbacks.
+            guard !focusReportPending else { return }
+            focusReportPending = true
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.focusReportPending = false
+                self.onFocusChange?(self.window?.firstResponder === self)
+            }
+        }
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
@@ -130,7 +203,9 @@ struct SplitDraftEditor: NSViewRepresentable {
 
         func requestFocus() {
             DispatchQueue.main.async { [weak self] in
-                guard let self, self.presented, self.isEditable, let window = self.window, window.isKeyWindow,
+                // A queued focus request can outlive the click that opens the picker.
+                guard let self, self.acceptsInput, self.composer?.pickerOpen == false, self.composer?.focusHistorySearch == false,
+                      let window = self.window, window.isKeyWindow,
                       window.attachedSheet == nil, !self.isHiddenOrHasHiddenAncestor else { return }
                 if window.firstResponder === self || window.makeFirstResponder(self) {
                     InteractionMetrics.shared.didFocus()
@@ -143,7 +218,8 @@ struct SplitDraftEditor: NSViewRepresentable {
             defer { applying = false }
             // An empty draft can still have undo history or marked text from
             // another chat. Never let either follow a change of destination.
-            if draftRevision != revision {
+            let loadingDraft = draftRevision != revision
+            if loadingDraft {
                 draftRevision = revision
                 if hasMarkedText() {
                     unmarkText()
@@ -160,13 +236,12 @@ struct SplitDraftEditor: NSViewRepresentable {
                                         .foregroundColor: NSColor.labelColor]
                 }
             }
-            let count = (text as NSString).length
+            let count = text.utf16.count
             let start = min(selection.location, count)
             let range = NSRange(location: start, length: min(selection.length, count - start))
-            if selectedRange() != range {
-                setSelectedRange(range)
-                scrollRangeToVisible(range)
-            }
+            let selectionChanged = selectedRange() != range
+            if selectionChanged { setSelectedRange(range) }
+            if loadingDraft || selectionChanged { scrollRangeToVisible(range) }
         }
 
         func textDidChange(_ notification: Notification) {
@@ -178,27 +253,40 @@ struct SplitDraftEditor: NSViewRepresentable {
 
         func textViewDidChangeSelection(_ notification: Notification) {
             guard !applying, let composer, draftRevision == composer.draftRevision,
-                  window?.firstResponder === self,
-                  composer.text == string else { return }
-            composer.selection = selectedRange()
+                  window?.firstResponder === self else { return }
+            let range = selectedRange()
+            guard composer.selection != range, composer.text == string else { return }
+            composer.selection = range
         }
 
         override func keyDown(with event: NSEvent) {
             // Inspect the event delivered to this view. The input manager can
-            // commit marked text before it asks the delegate about Return.
-            insertingLineBreak = event.modifierFlags.contains(.shift) || hasMarkedText()
-            defer { insertingLineBreak = false }
+            // commit marked text before it asks about Return or Escape.
+            beganWithMarkedText = hasMarkedText()
+            insertingLineBreak = event.modifierFlags.contains(.shift)
+            defer {
+                beganWithMarkedText = false
+                insertingLineBreak = false
+            }
             super.keyDown(with: event)
         }
 
         func textView(_ textView: NSTextView, doCommandBy selector: Selector) -> Bool {
-            guard !hasMarkedText(), let composer else { return false }
+            guard !beganWithMarkedText, !hasMarkedText(), let composer else { return false }
             switch selector {
             case #selector(NSResponder.insertNewline(_:)):
                 guard !insertingLineBreak else { return false }
-                if draftRevision == composer.draftRevision, composer.canSend { composer.send() }
-            case #selector(NSResponder.cancelOperation(_:)) where composer.pickerOpen:
-                composer.setPickerOpen(false)
+                // The editor can still be first responder while the popover opens.
+                if acceptsInput, !composer.pickerOpen, composer.canSend { composer.send() }
+            case #selector(NSResponder.cancelOperation(_:)):
+                guard window?.attachedSheet == nil else { return false }
+                if composer.pickerOpen {
+                    composer.setPickerOpen(false)
+                } else if acceptsInput, composer.editingMessageID != nil {
+                    composer.cancelEditing()
+                } else {
+                    return false
+                }
             case #selector(NSResponder.insertTab(_:)):
                 window?.selectNextKeyView(self)
             case #selector(NSResponder.insertBacktab(_:)):
@@ -253,11 +341,11 @@ struct SplitDraftEditor: NSViewRepresentable {
 
         override func draggingExited(_ sender: NSDraggingInfo?) {
             guard drop.active else { return super.draggingExited(sender) }
-            drop.end(composer)
+            drop.end()
         }
 
         override func draggingEnded(_ sender: NSDraggingInfo) {
-            drop.end(composer)
+            drop.end()
             super.draggingEnded(sender)
         }
 

@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <radialGradient id="glow" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate(753 523) scale(422 427)">
+      <stop offset="0" stop-color="#6549ff" stop-opacity="0.53"/>
+      <stop offset="0.22" stop-color="#6549ff" stop-opacity="0.424"/>
+      <stop offset="0.44" stop-color="#6549ff" stop-opacity="0.212"/>
+      <stop offset="0.68" stop-color="#6549ff" stop-opacity="0.0556"/>
+      <stop offset="0.87" stop-color="#6549ff" stop-opacity="0.0095"/>
+      <stop offset="1" stop-color="#6549ff" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <path fill="url(#glow)" d="M 0 0 H 1024 V 1024 H 0 Z"/>
+</svg>

@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <radialGradient id="beam">
+      <stop offset="0" stop-color="#ffd260" stop-opacity="0.59"/>
+      <stop offset="0.2" stop-color="#ffd260" stop-opacity="0.552"/>
+      <stop offset="0.35" stop-color="#ffd260" stop-opacity="0.5178"/>
+      <stop offset="0.47" stop-color="#ffd260" stop-opacity="0.6"/>
+      <stop offset="0.6" stop-color="#ffd260" stop-opacity="0.41"/>
+      <stop offset="0.68" stop-color="#ffd260" stop-opacity="0.21"/>
+      <stop offset="0.79" stop-color="#ffd260" stop-opacity="0.064"/>
+      <stop offset="0.92" stop-color="#ffd260" stop-opacity="0.006"/>
+      <stop offset="1" stop-color="#ffd260" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <path fill="url(#beam)" d="M 233 0 H 577 V 1024 H 233 Z"/>
+</svg>

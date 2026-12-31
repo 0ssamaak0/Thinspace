@@ -25,7 +25,13 @@ final class AgentProcess: @unchecked Sendable {
     }
 
     func cancel(timeout: Bool = false) {
-        let child = lock.withLock {
+        cancel(timeout: timeout, matching: nil)
+    }
+
+    private func cancel(timeout: Bool, matching expected: Process?) {
+        let child = lock.withLock { () -> Process? in
+            // Catalog checks reuse this client across successive processes.
+            if let expected, running !== expected { return nil }
             cancelled = true
             timedOut = timedOut || timeout
             return running
@@ -88,17 +94,17 @@ final class AgentProcess: @unchecked Sendable {
             try writer.write(contentsOf: bytes)
         }
         let watchdog = DispatchWorkItem { [weak self, weak child] in
-            guard let self, let child, self.lock.withLock({ self.running === child }) else { return }
-            self.cancel(timeout: true)
+            guard let child else { return }
+            self?.cancel(timeout: true, matching: child)
         }
         try child.run()
         lock.withLock { running = child }
         DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: watchdog)
         defer {
+            lock.withLock { running = nil }
             watchdog.cancel()
             try? reader.close()
             try? writer.close()
-            lock.withLock { running = nil }
             if child.isRunning {
                 child.terminate()
                 DispatchQueue.global().asyncAfter(deadline: .now() + 1.5) {
@@ -108,21 +114,38 @@ final class AgentProcess: @unchecked Sendable {
         }
         try check()
         if let input { try send(input) } else { try writer.close() }
+        func deliver(_ line: Data) throws -> Bool {
+            // Release temporary Foundation JSON objects during long streams.
+            let finished = try autoreleasepool { try receive(line, send) }
+            if finished { try check() }
+            return finished
+        }
         var pending = Data()
         while true {
             try check()
-            let data = reader.availableData
+            let data = autoreleasepool { reader.availableData }
             if data.isEmpty { break }
-            pending.append(data)
-            guard pending.count <= 40 * 1024 * 1024 else { throw AgentFailure("The CLI returned an oversized response.") }
-            while let end = pending.firstIndex(of: 10) {
-                let line = pending.prefix(upTo: end)
-                pending.removeSubrange(...end)
-                if !line.isEmpty, try receive(Data(line), send) { try check(); return 0 }
+            guard data.count <= 40 * 1024 * 1024 - pending.count else { throw AgentFailure("The CLI returned an oversized response.") }
+            // Scan only new bytes. Keep just the line that crosses a read boundary.
+            var start = data.startIndex
+            while let end = data[start...].firstIndex(of: 10) {
+                let part = data[start..<end]
+                start = end + 1
+                let line: Data
+                if pending.isEmpty {
+                    if part.isEmpty { continue }
+                    line = Data(part)
+                } else {
+                    pending.append(part)
+                    line = pending
+                    pending = Data()
+                }
+                if try deliver(line) { return 0 }
             }
+            if start < data.endIndex { pending.append(data[start...]) }
         }
         try check()
-        if !pending.isEmpty, try receive(Data(pending), send) { return 0 }
+        if !pending.isEmpty, try deliver(pending) { return 0 }
         child.waitUntilExit()
         try check()
         return child.terminationStatus

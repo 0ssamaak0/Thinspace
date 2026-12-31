@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <radialGradient id="shine" cx="0.853" cy="0.826" r="0.44">
+      <stop offset="0" stop-color="#1611AB" stop-opacity="0.84"/>
+      <stop offset="0.45" stop-color="#3928E1" stop-opacity="0.58"/>
+      <stop offset="0.72" stop-color="#3289FF" stop-opacity="0.17"/>
+      <stop offset="1" stop-color="#7BEFFF" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <path fill="url(#shine)" d="M490 425 C490 380 506 359 547 359 H750 C835 359 903 426 903 512 C903 598 835 665 750 665 H547 C506 665 490 644 490 599 Z"/>
+</svg>

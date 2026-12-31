@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <radialGradient id="lumen" cx="0.83" cy="0.21" r="0.9">
+      <stop offset="0" stop-color="#fffcea" stop-opacity="1"/>
+      <stop offset="0.26" stop-color="#ffefed" stop-opacity="0.82"/>
+      <stop offset="0.56" stop-color="#ff8c9a" stop-opacity="0.51"/>
+      <stop offset="0.77" stop-color="#ff397a" stop-opacity="0.23"/>
+      <stop offset="1" stop-color="#f01470" stop-opacity="0.14"/>
+    </radialGradient>
+  </defs>
+  <path fill="url(#lumen)" d="M 126 546 C 126 465 189 406 270 406 H 297 C 331 406 346 422 346 456 V 584 C 346 618 331 634 297 634 H 238 C 175 634 126 604 126 546 Z"/>
+</svg>

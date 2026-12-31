@@ -198,7 +198,6 @@ final class WebViewModel {
         } else {
             isLoading = false
         }
-        resetInactivityTimer()
         observeOcclusionChanges()
     }
 
@@ -1012,13 +1011,15 @@ final class WebViewModel {
 
         wkWebView.navigationDelegate = browserCoordinator
         wkWebView.uiDelegate = browserCoordinator
-        titleObserver = wkWebView.observe(\.title, options: [.new]) { [weak self] view, _ in
+        // All six callbacks read the current value on the next main queue
+        // turn, so KVO need not capture a new value with each notification.
+        titleObserver = wkWebView.observe(\.title, options: []) { [weak self] view, _ in
             DispatchQueue.main.async {
                 guard let self, view === self.wkWebView, self.documentCommitted else { return }
                 self.refreshTitle()
             }
         }
-        progressObserver = wkWebView.observe(\.estimatedProgress, options: [.new]) { [weak self] view, _ in
+        progressObserver = wkWebView.observe(\.estimatedProgress, options: []) { [weak self] view, _ in
             DispatchQueue.main.async {
                 guard let self, view === self.wkWebView, self.isLoading else { return }
                 let progress = view.estimatedProgress
@@ -1036,7 +1037,7 @@ final class WebViewModel {
         // Same-value writes are skipped: @Observable's setter notifies
         // unconditionally, and a redundant canGoBack write rebuilds the whole
         // App Scene command tree.
-        backObserver = wkWebView.observe(\.canGoBack, options: [.new]) {
+        backObserver = wkWebView.observe(\.canGoBack, options: []) {
             [weak self] webView, _ in
             DispatchQueue.main.async {
                 guard let self, webView === self.wkWebView else { return }
@@ -1044,7 +1045,7 @@ final class WebViewModel {
                 if canGoBack != self.canGoBack { self.canGoBack = canGoBack }
             }
         }
-        forwardObserver = wkWebView.observe(\.canGoForward, options: [.new]) {
+        forwardObserver = wkWebView.observe(\.canGoForward, options: []) {
             [weak self] webView, _ in
             DispatchQueue.main.async {
                 guard let self, webView === self.wkWebView else { return }
@@ -1054,7 +1055,7 @@ final class WebViewModel {
                 }
             }
         }
-        loadingObserver = wkWebView.observe(\.isLoading, options: [.new]) {
+        loadingObserver = wkWebView.observe(\.isLoading, options: []) {
             [weak self] webView, _ in
             DispatchQueue.main.async {
                 guard let self, webView === self.wkWebView else { return }
@@ -1065,7 +1066,7 @@ final class WebViewModel {
                 }
             }
         }
-        urlObserver = wkWebView.observe(\.url, options: [.new]) {
+        urlObserver = wkWebView.observe(\.url, options: []) {
             [weak self] webView, _ in
             DispatchQueue.main.async {
                 guard let self, webView === self.wkWebView, let url = webView.url else { return }

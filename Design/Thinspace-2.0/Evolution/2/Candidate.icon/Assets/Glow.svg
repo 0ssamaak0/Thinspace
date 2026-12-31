@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <radialGradient id="radiance">
+      <stop offset="0" stop-color="#9EFFF1" stop-opacity="1"/>
+      <stop offset="0.26" stop-color="#9EFFF1" stop-opacity="0.9"/>
+      <stop offset="0.47" stop-color="#9EFFF1" stop-opacity="0.59"/>
+      <stop offset="0.68" stop-color="#9EFFF1" stop-opacity="0.16"/>
+      <stop offset="0.85" stop-color="#9EFFF1" stop-opacity="0.026"/>
+      <stop offset="1" stop-color="#9EFFF1" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <path fill="url(#radiance)" d="M 185 0 h 426 v 1024 h -426 Z"/>
+</svg>
