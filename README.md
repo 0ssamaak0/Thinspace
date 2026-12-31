@@ -4,15 +4,25 @@
   Press <kbd>⌥</kbd> <kbd>Space</kbd> in any Mac app to chat with Claude Code, Antigravity or Codex.
 </p>
 
-![Thinspace with a sample Claude reply, a typeset equation and a shared sidebar for all three providers.](docs/media/Thinspace.png)
-
 <p align="center">
-  <a href="#install"><strong>Install</strong></a> &nbsp;·&nbsp;
+  <a href="#chat-bar-demo"><strong>Watch the 15-second demo</strong></a> &nbsp;·&nbsp;
+  <a href="#install">Install</a> &nbsp;·&nbsp;
   <a href="docs/guide.md">User guide</a> &nbsp;·&nbsp;
   <a href="build_instructions.md">Build from source</a>
 </p>
 
-## Start in the Chat Bar
+![Thinspace with a sample Claude reply, a typeset equation and a shared sidebar for all three providers.](docs/media/Thinspace.png)
+
+## Chat Bar demo
+
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/ChatBar-still.webp">
+  <img src="docs/media/ChatBar.webp" alt="The Chat Bar opens over a coffee guide. A reader asks how much water to use for 18 g of coffee, then opens the Live Activity to see the answer, 288 g.">
+</picture>
+
+<p align="center">
+  <a href="https://github.com/0ssamaak0/Thinspace/releases/download/thinspace-v2.0/Thinspace-2.0.mp4">Download the demo (MP4, 15 seconds, 60 fps)</a>
+</p>
 
 In **Default view**, drop in a PDF, paste a screenshot or ask a question.
 The floating bar expands around the reply. Press <kbd>⇧⌘Return</kbd> to
