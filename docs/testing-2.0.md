@@ -29,6 +29,7 @@ app can still run the usual CLI availability checks.
 | NativeTextSizeTests | Independent zoom settings, bounds, reset and shortcut focus |
 | NativeUsageTests | Provider quota windows, missing limits, model matching and reset times |
 | NativeRenderingTests | Markdown structure, streaming, math, literal text, local demos and preview state |
+| ReplySelectionTests | Dragging from margins, wrapped lines, selection across rows, autoscroll, links and copied text |
 | NativeHTMLPreviewTests | Real WebKit interaction, embedded images, blocked local and network reads, cancellation and retry |
 | NativePolishTests | Welcome, icon geometry, view names, website drafts, focus, private indicators and toolbar behavior |
 | ProviderArchitectureTests and DownloadTests | Website integrations, shortcuts, navigation policy and download handling |
@@ -134,7 +135,10 @@ app can still run the usual CLI availability checks.
 1. Switch views with Settings open. Verify the Chat View picker and common
    shortcuts remain, while text size, privacy, Dock and menu bar controls
    match the current view. Both main toolbars start with the sidebar
-   button beside the window controls and show no title.
+   button beside the window controls and show no title. In each view,
+   double-click the empty toolbar space. Check that the window follows
+   the title bar action in System Settings → Desktop & Dock. Drag that
+   space to move the window, then check the provider menu still opens.
 2. Open saved chats for each agent. Filter by agent name, clear the search
    and check that all providers appear together, newest first. The mark,
    row color, toolbar, draft and model should follow the selected chat.
@@ -183,6 +187,12 @@ app can still run the usual CLI availability checks.
 2. Select some prose, wrap and copy the code, then copy the entire reply.
    Verify the original code indentation and Markdown. Scroll up during a
    long reply and check that **Jump to Latest** resumes following it.
+   In the main window and Chat Bar, drag from the left margin across
+   several paragraphs, a heading and a code block. Hold the pointer at the
+   lower edge to scroll, then release mid-line. Paste with ⌘C and ⌘V and
+   check both endpoints. Repeat backward from the right margin while the
+   answer is streaming. The view should stay where you stopped scrolling.
+   Drag across a link, then click it separately. Only the click should open it.
 3. Try ⌘+, ⌘− and ⌘0 in the main window and Chat Bar with the editor
    focused. Change the size in Appearance and reopen the conversation.
    Verify that Web [Legacy] still has its original zoom.

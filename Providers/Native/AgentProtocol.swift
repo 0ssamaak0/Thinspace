@@ -11,7 +11,7 @@ enum AgentProtocol {
         "--tools", "WebSearch", "--strict-mcp-config", "--disable-slash-commands"
     ]
     static var codexInitialize: AgentJSON {
-        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "2.0.1"
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "2.0.2"
         return rpc(1, "initialize", ["clientInfo": ["name": "thinspace", "version": version],
                                      "capabilities": ["experimentalApi": false]])
     }

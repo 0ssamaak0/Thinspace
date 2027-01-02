@@ -4,13 +4,16 @@ import Textual
 /// A visible section of an assistant reply. Normal text, tables and equations
 /// stay in SwiftUI. The code highlighter only runs for visible, finished code.
 struct NativeMessageBody: View, Equatable {
+    let message: UUID
+    let selection: ReplySelection
     let block: NativeReplyBlock
     let parser: NativeMarkdownParser
     let points: CGFloat
     let streaming: Bool
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        guard lhs.points == rhs.points, lhs.parser == rhs.parser else { return false }
+        guard lhs.message == rhs.message, lhs.points == rhs.points, lhs.parser == rhs.parser,
+              lhs.selection === rhs.selection else { return false }
         if let fence = lhs.block.fence {
             // A streaming artifact only shows its name. Other fences render
             // identically when the next block takes over as the streaming tail.
@@ -26,30 +29,41 @@ struct NativeMessageBody: View, Equatable {
     private var codePoints: CGFloat { max(12, points * 0.9) }
 
     var body: some View {
+        let content = ReplyContent(block: block, parser: parser, streaming: streaming)
         Group {
             if streaming, let fence = block.fence, let name = fence.artifactName {
                 Label("Preparing " + name, systemImage: "doc.badge.ellipsis")
                     .font(.system(size: points * 0.88, weight: .medium))
                     .foregroundStyle(.secondary)
                     .lineLimit(1).truncationMode(.middle)
-            } else if let fence = block.fence,
-                      (!fence.closed || block.source.utf8.count > 65_536) {
+            } else if let fence = block.fence, content.isPlainCode {
                 // Don't tokenize a growing fence on every chunk or feed very
                 // large generated files through the syntax highlighter.
                 plainCode(block.code ?? "", language: fence.info)
             } else {
-                StructuredText(streaming ? block.streamingSource : block.displaySource, parser: parser)
-                    .textual.textSelection(.enabled)
+                StructuredText(content.markup, parser: content)
                     .textual.lineSpacing(.fontScaled(0.2))
+                    .textual.paragraphStyle(ReplyParagraphStyle())
                     .textual.headingStyle(ReplyHeadingStyle())
                     .textual.codeBlockStyle(ReplyCodeStyle(scale: codePoints / points))
                     .textual.tableStyle(.overflow(relativeWidth: 2))
+                    .textual.tableCellStyle(ReplyTableCellStyle())
                     .textual.overflowMode(.scroll)
             }
         }
         .font(.system(size: points))
         .frame(maxWidth: .infinity, alignment: .leading)
         .fixedSize(horizontal: false, vertical: true)
+        .overlayPreferenceValue(ReplyLayoutKey.self) { layout in
+            if !layout.labels.isEmpty {
+                GeometryReader { proxy in
+                    ReplySelectionRow(message: message, selection: selection, content: content,
+                                      layout: layout, geometry: proxy)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
+        }
     }
 
     private func plainCode(_ value: String, language: String) -> some View {
@@ -57,8 +71,23 @@ struct NativeMessageBody: View, Equatable {
             Text(verbatim: value)
                 .font(.system(size: codePoints, design: .monospaced))
                 .lineSpacing(codePoints * 0.28)
-                .textSelection(.enabled)
         }
+    }
+}
+
+// Collect the labels before Textual's scrollable containers consume their
+// layout preferences. List markers and the code toolbar are not text runs.
+private struct ReplyParagraphStyle: StructuredText.ParagraphStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        StructuredText.DefaultParagraphStyle().makeBody(configuration: configuration)
+            .replyLabel()
+    }
+}
+
+private struct ReplyTableCellStyle: StructuredText.TableCellStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        StructuredText.DefaultTableCellStyle().makeBody(configuration: configuration)
+            .replyLabel()
     }
 }
 
@@ -71,6 +100,7 @@ private struct ReplyHeadingStyle: StructuredText.HeadingStyle {
         default: 1
         }
         configuration.label
+            .replyLabel()
             .textual.fontScale(scale)
             .textual.lineSpacing(.fontScaled(0.14))
             .textual.blockSpacing(.fontScaled(top: 1.2, bottom: 0.45))
@@ -116,9 +146,6 @@ private struct CodeCard<Code: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            // Textual places a selection overlay over the entire block. Its
-            // Overflow regions are excluded from hit testing, so both toolbar
-            // buttons stay clickable even when the code itself wraps.
             Overflow { state in
                 HStack(spacing: 14) {
                     Text(verbatim: title).lineLimit(1).truncationMode(.middle)
@@ -140,13 +167,14 @@ private struct CodeCard<Code: View>: View {
                 .frame(width: state.containerWidth)
             }
             .textual.overflowMode(.scroll)
-            .textual.textSelection(.disabled)
             .scrollDisabled(true)
             .scrollIndicators(.hidden)
             .frame(height: 37)
+            .anchorPreference(key: ReplyLayoutKey.self, value: .bounds) { .init(toolbars: [$0]) }
             Divider()
             Overflow {
                 content()
+                    .replyLabel()
                     .fixedSize(horizontal: !wrap, vertical: true)
                     .padding(.horizontal, 15)
                     .padding(.vertical, 11)

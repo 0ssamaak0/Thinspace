@@ -21,6 +21,7 @@ struct NativeTranscript: View {
     private var turnSpacing: CGFloat { compact ? points : points + 8 }
     @State private var cache = NativeReplyCache()
     @State private var parser = NativeMarkdownParser()
+    @State private var selection = ReplySelection()
     @State private var demos = NativeDemoSession()
     @State private var previewURL: URL?
 
@@ -70,8 +71,14 @@ struct NativeTranscript: View {
             .padding(.horizontal, compact ? 14 : 32)
             .frame(maxWidth: .infinity)
             .padding(.vertical, compact ? 12 : 24)
+            // Keep the mouse responder alive when the row where a drag
+            // began scrolls out of the lazy stack. Include both margins.
+            .overlay {
+                ReplySelectionSurface(selection: selection, cache: cache, parser: parser)
+                    .accessibilityHidden(true)
+            }
         }
-        .modifier(TranscriptScrolling(firstID: messages.first?.id, compact: compact))
+        .modifier(TranscriptScrolling(firstID: messages.first?.id, compact: compact, selection: selection))
     }
 
     private func row(_ message: ChatMessage, block: NativeReplyBlock?, first: Bool,
@@ -82,7 +89,7 @@ struct NativeTranscript: View {
         if !first { rowMessage.text = "" }
         rowMessage.documents = nil
         return NativeTranscriptRow(
-            message: rowMessage, block: block, parser: parser, first: first, last: last,
+            message: rowMessage, block: block, parser: parser, selection: selection, first: first, last: last,
             streaming: streaming, points: points,
             workspace: workspace, chatID: chat.id, provider: provider,
             compact: compact, onEdit: message.role == .user ? onEdit : nil,
@@ -132,6 +139,7 @@ struct NativeTranscript: View {
 private struct TranscriptScrolling: ViewModifier {
     let firstID: UUID?
     let compact: Bool
+    let selection: ReplySelection
     @State private var scrollPosition = ScrollPosition(edge: .bottom)
     @State private var scrollPhase = ScrollPhase.idle
     @State private var followsLatest = true
@@ -175,12 +183,20 @@ private struct TranscriptScrolling: ViewModifier {
         let changedExtent = previous.contentHeight != current.contentHeight ||
             previous.viewportHeight != current.viewportHeight
         let offsetChange = current.offset - previous.offset
-        let userScrolling = scrollPhase == .tracking || scrollPhase == .interacting || scrollPhase == .decelerating
+        // AppKit selection autoscroll leaves SwiftUI's scroll phase idle.
+        let userScrolling = scrollPhase == .tracking || scrollPhase == .interacting ||
+            scrollPhase == .decelerating || selection.range != nil
 
         // Content growth can move the bottom while the viewport stays still.
         // Only a move toward older content should disengage following.
         if offsetChange < -0.5 && (userScrolling || (!changedExtent && scrollPosition.isPositionedByUser)) {
-            if current.remaining > 1 && followsLatest { followsLatest = false }
+            if current.remaining > 1 && followsLatest {
+                followsLatest = false
+                // Release the sticky bottom anchor before the next token.
+                if selection.range != nil, scrollPosition.edge == .bottom {
+                    scrollPosition.scrollTo(y: current.offset)
+                }
+            }
         } else if current.remaining <= 1 ||
                     (current.remaining <= 20 && offsetChange > 0 && (userScrolling || !changedExtent)) {
             if !followsLatest { followsLatest = true }
@@ -208,6 +224,7 @@ private struct NativeTranscriptRow: View, Equatable {
     let message: ChatMessage
     let block: NativeReplyBlock?
     let parser: NativeMarkdownParser
+    let selection: ReplySelection
     let first: Bool
     let last: Bool
     let streaming: Bool
@@ -228,6 +245,7 @@ private struct NativeTranscriptRow: View, Equatable {
     // earlier sections merely because a different part of this answer grew.
     static func == (lhs: Self, rhs: Self) -> Bool {
         guard lhs.message.id == rhs.message.id, lhs.points == rhs.points, lhs.block == rhs.block,
+              lhs.selection === rhs.selection,
               lhs.first == rhs.first, lhs.last == rhs.last, lhs.streaming == rhs.streaming,
               lhs.editDisabled == rhs.editDisabled, (lhs.onEdit == nil) == (rhs.onEdit == nil),
               lhs.compact == rhs.compact, lhs.provider == rhs.provider else { return false }
@@ -283,7 +301,7 @@ private struct NativeTranscriptRow: View, Equatable {
                         NativeHTMLCard(item: NativeDemo(html: html, message: message.id, offset: block.id),
                                        compact: compact, points: points)
                     } else {
-                        NativeMessageBody(block: block, parser: parser, points: points,
+                        NativeMessageBody(message: message.id, selection: selection, block: block, parser: parser, points: points,
                                           streaming: streaming && (last || block.fence?.artifactName != nil))
                             .equatable()
                             .environment(\.openURL, OpenURLAction(handler: openLink))

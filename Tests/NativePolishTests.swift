@@ -33,6 +33,41 @@ final class NativePolishTests: XCTestCase {
         return window
     }
 
+    func testEmptyToolbarSpaceReceivesTitleBarClicksInBothViews() async throws {
+        let coordinator = try toolbarFixture()
+        coordinator.welcomeDidAppear()
+        coordinator.selectMode(.native)
+        let window = toolbarWindow()
+        window.setFrameOrigin(NSPoint(x: -7000, y: -7000))
+        window.isExcludedFromWindowsMenu = true
+        let host = NSHostingView(rootView: MainWindowView(coordinator: coordinator))
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.contentView = nil; window.close() }
+
+        for mode in [ChatMode.native, .web] {
+            if mode == .web {
+                let browser = coordinator.webViewModel
+                browser.navigationDidStart(browser.wkWebView)
+                coordinator.selectMode(.web)
+            }
+            await Task.yield()
+            // A reattached SwiftUI scene may already have the correct toolbar.
+            window.titlebarAppearsTransparent = true
+            coordinator.attachMainToolbar(to: window)
+            window.layoutIfNeeded()
+            XCTAssertTrue(window.styleMask.contains(.fullSizeContentView))
+            XCTAssertTrue(window.toolbar?.isVisible == true)
+            let top = window.frame.height
+            let middle = CGPoint(x: window.frame.width / 2, y: (top + window.contentLayoutRect.maxY) / 2)
+            let frameView = try XCTUnwrap(host.superview)
+            let target = try XCTUnwrap(frameView.hitTest(frameView.convert(middle, from: nil)))
+            // AppKit owns the double-click action, which can differ on each Mac.
+            XCTAssertFalse(target.isDescendant(of: host))
+            XCTAssertTrue(target.mouseDownCanMoveWindow)
+        }
+    }
+
     func testChatViewTitlesKeepExistingPreferences() {
         XCTAssertEqual(ChatMode.allCases, [.native, .web])
         XCTAssertEqual(ChatMode(rawValue: "native")?.title, "Default view")

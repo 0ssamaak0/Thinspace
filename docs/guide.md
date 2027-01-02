@@ -30,7 +30,9 @@ their versions, sign-in state and setup help.
 Thinspace remembers the last view and a separate provider for each view.
 Both share the global ⌥Space shortcut and a floating Chat Bar.
 Their sign-ins, drafts and conversations are separate. The first toolbar
-button toggles the sidebar (⌘.).
+button toggles the sidebar (⌘.). Double-click the empty space in the main
+window’s toolbar to use the title bar action you chose in **System Settings
+→ Desktop & Dock**.
 
 Press `⌘,` to open **Settings**. Use the Chat View menu in the sidebar to
 switch views from any pane. **General** shows connections and reply
@@ -87,6 +89,10 @@ memory while it’s running.
   Models can impose lower limits or accept text only.
 - Return sends, Shift-Return starts a new line and Stop cancels a response.
   You can draft a follow-up while a reply is arriving.
+- To copy part of a reply, drag from the text or either margin across
+  paragraphs, lists and code, then press ⌘C. Hold the pointer at the top
+  or bottom edge to scroll as you select. Click in a reply and press ⌘A
+  to select all its text.
 - Use the copy icon beside **You** or the assistant to copy a message.
   Click the pencil to edit a sent message. Cancel restores your draft.
   Sending the edit starts a new conversation and keeps the original.

@@ -1,7 +1,7 @@
 import Foundation
 
-/// A section is one row in the transcript's lazy stack. Group short paragraphs
-/// so normal text selection spans them, but isolate long or unfinished fences.
+/// A section is one row in the transcript's lazy stack. The byte offset is
+/// stable across appends and also orders selection endpoints within a reply.
 struct NativeReplyBlock: Equatable, Identifiable {
     let id: Int
     let source: String
@@ -210,6 +210,12 @@ final class NativeReplyCache {
         let streaming: Bool
     }
     private var entries: [UUID: Entry] = [:]
+
+    // A selected row may have scrolled out of the lazy stack before Copy.
+    func reply(for id: UUID) -> (blocks: [NativeReplyBlock], streaming: Bool)? {
+        guard let entry = entries[id] else { return nil }
+        return (entry.blocks, entry.streaming)
+    }
 
     func items(for messages: [ChatMessage], responding: Bool) -> [NativeTranscriptItem] {
         var items: [NativeTranscriptItem] = []

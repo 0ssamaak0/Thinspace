@@ -494,7 +494,10 @@ final class AppCoordinator {
         // SwiftUI can reattach the same window and toolbar after changing scenes.
         // Keep the title for the Window menu and VoiceOver, hidden in the titlebar.
         if window.titleVisibility != .hidden { window.titleVisibility = .hidden }
-        if !window.titlebarAppearsTransparent { window.titlebarAppearsTransparent = true }
+        // A transparent title bar passes clicks in the toolbar's empty space
+        // through to SwiftUI. Let AppKit handle the user's double-click action.
+        let transparent = mode == nil
+        if window.titlebarAppearsTransparent != transparent { window.titlebarAppearsTransparent = transparent }
         guard mode != nil else {
             window.toolbar = nil
             mainToolbarDelegate = nil
@@ -521,14 +524,8 @@ final class AppCoordinator {
         window.toolbarStyle = .unified
         delegate.positionSidebar(in: toolbar)
 
-        // A transparent, full-size-content titlebar is what gives the toolbar
-        // its Liquid Glass treatment: the material needs the window surface
-        // behind it to cast a shadow and refract. An opaque titlebar flattens
-        // the pills into plain buttons.
-        //
-        // The web content is kept out from under it by the safe area in
-        // MainWindowView, not by shrinking the titlebar — provider pages put
-        // their own controls at the top and those collided with the toolbar.
+        // Keep the full-size window background and the toolbar safe area so
+        // provider controls remain below the toolbar.
         window.titlebarSeparatorStyle = .none
         window.styleMask.insert(.fullSizeContentView)
 

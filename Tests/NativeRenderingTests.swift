@@ -301,3 +301,252 @@ final class NativeRenderingTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "<input type=range>")
     }
 }
+
+@MainActor
+final class ReplySelectionTests: XCTestCase {
+    func testCopyIncludesUnmountedRowsAndOmitsDemoControls() throws {
+        let cache = NativeReplyCache()
+        let parser = NativeMarkdownParser()
+        let message = ChatMessage(role: .assistant, text: """
+        First 👨‍👩‍👧‍👦 **bold**
+
+        ## Heading
+
+        - One
+        - [Two](https://example.com)
+
+        | A | B |
+        |---|---|
+        | 1 | 2 |
+
+        ```swift
+            let a = 1
+        ```
+
+        ```html
+        <!doctype html><button>Run</button>
+        ```
+
+        End $x^2$ here
+        """)
+        let blocks = cache.blocks(for: message, streaming: false)
+        XCTAssertGreaterThan(blocks.count, 5)
+        let start = ReplyPosition(block: 0, offset: 6)
+        let end = ReplyPosition(block: try XCTUnwrap(blocks.last?.id), offset: 5)
+        let copy = (start..<end).copiedText(message: message.id, cache: cache, parser: parser)
+        let expected = "👨‍👩‍👧‍👦 bold\n\nHeading\n\n• One\n• Two\n\nA\tB\n1\t2\n\n    let a = 1\n\nEnd $x^2$"
+        XCTAssertEqual(copy.string, expected)
+        let link = (copy.string as NSString).range(of: "Two").location
+        if link != NSNotFound {
+            XCTAssertEqual((copy.attribute(.link, at: link, effectiveRange: nil) as? URL)?.host, "example.com")
+        }
+    }
+
+    private func host(_ text: String, height: CGFloat = 600, compact: Bool = false,
+                      streaming: Bool = false) async throws -> (NSWindow, ReplySelectionView) {
+        let reply = ChatMessage(role: .assistant, text: text)
+        let chat = NativeChat(provider: .chatgpt, messages: [reply])
+        let transcript = NativeTranscript(chat: chat, workspace: NativeWorkspace(root: FileManager.default.temporaryDirectory),
+                                          presented: true, provider: .chatgpt, compact: compact, isResponding: streaming, status: "")
+        let window = NSWindow(contentRect: NSRect(x: -7000, y: -7000, width: compact ? 488 : 960, height: height),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.isExcludedFromWindowsMenu = true
+        window.contentView = NSHostingView(rootView: transcript)
+        window.orderBack(nil)
+        addTeardownBlock { @MainActor in
+            window.contentView = nil
+            window.close()
+        }
+        func surface(_ view: NSView) -> ReplySelectionView? {
+            if let view = view as? ReplySelectionView { return view }
+            for child in view.subviews {
+                if let result = surface(child) { return result }
+            }
+            return nil
+        }
+        let root = try XCTUnwrap(window.contentView)
+        for _ in 0..<80 {
+            try await Task.sleep(for: .milliseconds(15))
+            if let view = surface(root), view.selection.rows.allObjects.contains(where: { !$0.lines.isEmpty }) {
+                try await Task.sleep(for: .milliseconds(80))
+                return (window, view)
+            }
+        }
+        XCTFail("No rendered rows appeared in the hosting window")
+        return (window, try XCTUnwrap(surface(root)))
+    }
+
+    private func mouse(_ type: NSEvent.EventType, _ point: CGPoint, in window: NSWindow, clicks: Int = 1) throws {
+        let event = try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                                                     timestamp: ProcessInfo.processInfo.systemUptime,
+                                                     windowNumber: window.windowNumber, context: nil,
+                                                     eventNumber: 1, clickCount: clicks, pressure: 1))
+        window.sendEvent(event)
+    }
+
+    func testDragFromBothMarginsAcrossDifferentMarkdownRows() async throws {
+        let (window, view) = try await host("""
+        Start 👨‍👩‍👧‍👦
+
+        ## Title
+
+        - First
+        - Second
+
+        ```swift
+        let a = 1
+
+        let b = 2
+        ```
+
+        End here
+        """)
+        let rows = view.selection.rows.allObjects.sorted { $0.content.block.id < $1.content.block.id }
+        XCTAssertEqual(rows.count, 5)
+        let first = try XCTUnwrap(rows.first)
+        let last = try XCTUnwrap(rows.last)
+        let top = first.convert(try XCTUnwrap(first.lines.first?.frame), to: nil).midY
+        let bottom = last.convert(try XCTUnwrap(last.lines.last?.frame), to: nil).midY
+        let left = CGPoint(x: 8, y: top)
+        let right = CGPoint(x: 950, y: bottom)
+        XCTAssertTrue(window.contentView?.hitTest(left) === view)
+        XCTAssertTrue(window.contentView?.hitTest(right) === view)
+        for (start, end) in [(left, right), (right, left)] {
+            try mouse(.leftMouseDown, start, in: window)
+            try mouse(.leftMouseDragged, end, in: window)
+            try mouse(.leftMouseUp, end, in: window)
+            XCTAssertTrue(window.firstResponder === view)
+            XCTAssertEqual(view.selectedText?.string, "Start 👨‍👩‍👧‍👦\n\nTitle\n\n• First\n• Second\n\nlet a = 1\n\nlet b = 2\n\nEnd here")
+            XCTAssertTrue(rows.allSatisfy { $0.highlight != nil && !$0.lines.isEmpty })
+        }
+        let code = try XCTUnwrap(rows.first { $0.content.block.fence != nil })
+        let toolbar = code.convert(try XCTUnwrap(code.toolbars.first), to: nil)
+        XCTAssertFalse(window.contentView?.hitTest(.init(x: toolbar.midX, y: toolbar.midY)) === view)
+        XCTAssertEqual(code.lines.last?.range, 11..<20)
+        let endLine = try XCTUnwrap(last.lines.first)
+        let point = last.convert(.init(x: endLine.frame.minX + 3, y: endLine.frame.midY), to: nil)
+        try mouse(.leftMouseDown, point, in: window, clicks: 2)
+        try mouse(.leftMouseUp, point, in: window, clicks: 2)
+        XCTAssertEqual(view.selectedText?.string, "End")
+        view.moveWordRightAndModifySelection(nil)
+        XCTAssertEqual(view.selectedText?.string, "End here")
+        view.moveLeftAndModifySelection(nil)
+        XCTAssertEqual(view.selectedText?.string, "End her")
+        view.moveUpAndModifySelection(nil)
+        XCTAssertEqual(view.selection.focus?.block, code.content.block.id)
+        view.selectAll(nil)
+        XCTAssertTrue(view.selectedText?.string.hasPrefix("Start") == true)
+        XCTAssertTrue(view.selectedText?.string.hasSuffix("End here") == true)
+        window.makeFirstResponder(nil)
+        XCTAssertNil(view.selectedText)
+    }
+
+    func testCompactDragKeepsSelectingWhilePointerRestsAboveViewport() async throws {
+        let headings = (0..<38).map { "Section \($0)" }
+        let text = headings.map { "## " + $0 }.joined(separator: "\n\n")
+        let (window, view) = try await host(text, height: 245, compact: true, streaming: true)
+        let original = view.visibleRect
+        let last = try XCTUnwrap(view.selection.rows.allObjects.max { $0.content.block.id < $1.content.block.id })
+        let start = CGPoint(x: 475, y: last.convert(try XCTUnwrap(last.lines.last?.frame), to: nil).midY)
+        let end = CGPoint(x: 5, y: 315)
+        XCTAssertGreaterThan(original.minY, original.height)
+        try mouse(.leftMouseDown, start, in: window)
+        try mouse(.leftMouseDragged, end, in: window)
+        for _ in 0..<120 where view.visibleRect.minY > original.minY * 0.35 {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        try mouse(.leftMouseUp, end, in: window)
+        XCTAssertLessThan(view.visibleRect.minY, original.minY * 0.5)
+        // Allow the last scroll request to finish laying out newly visible
+        // headings. Track the text on screen, not the lazy stack's estimated
+        // height for rows above the viewport.
+        try await Task.sleep(for: .milliseconds(50))
+        let visible = try XCTUnwrap(view.selection.rows.allObjects.first { row in
+            let y = row.convert(row.bounds, to: nil).midY
+            return (60...185).contains(y)
+        })
+        let stopped = visible.convert(visible.bounds, to: nil).midY
+        let selected = try XCTUnwrap(view.selectedText?.string)
+        let pieces = selected.components(separatedBy: "\n\n")
+        XCTAssertGreaterThan(pieces.count, headings.count / 2)
+        XCTAssertEqual(pieces, Array(headings.suffix(pieces.count)))
+        try await Task.sleep(for: .milliseconds(80))
+        XCTAssertEqual(visible.convert(visible.bounds, to: nil).midY, stopped, accuracy: 1)
+
+        let host = try XCTUnwrap(window.contentView as? NSHostingView<NativeTranscript>)
+        var chat = host.rootView.chat
+        chat.messages[0].text += "\n\n## Still streaming\n\nMore text."
+        host.rootView = NativeTranscript(chat: chat, workspace: host.rootView.workspace,
+                                         presented: true, provider: chat.provider, compact: true, isResponding: true, status: "")
+        try await Task.sleep(for: .milliseconds(120))
+        XCTAssertEqual(view.selectedText?.string, selected)
+        XCTAssertEqual(visible.convert(visible.bounds, to: nil).midY, stopped, accuracy: 1)
+    }
+
+    func testWrappedLinesAndDraggingAcrossLink() async throws {
+        let phrase = "A quick walk beside the water. "
+        let (window, view) = try await host("""
+        \(String(repeating: phrase, count: 8))
+
+        See [the details](https://example.com) in **bold** and $x^2$ here.
+
+        > Last line
+        """, compact: true)
+        let rows = view.selection.rows.allObjects.sorted { $0.content.block.id < $1.content.block.id }
+        let first = try XCTUnwrap(rows.first)
+        let last = try XCTUnwrap(rows.last)
+        let firstText = first.content.text.value.string as NSString
+        let wrapped = try XCTUnwrap(first.lines.dropFirst().first)
+        XCTAssertGreaterThan(wrapped.range.lowerBound, 0)
+        let left = CGPoint(x: 4, y: first.convert(wrapped.frame, to: nil).midY)
+        let quote = try XCTUnwrap(last.lines.first)
+        let glyph = try XCTUnwrap(quote.glyphs.first { $0.range.lowerBound == 4 })
+        let end = last.convert(CGPoint(x: glyph.frame.minX + 0.1, y: glyph.frame.midY), to: nil)
+        var link: URL?
+        first.openURL = OpenURLAction { link = $0; return .handled }
+        let index = firstText.range(of: "the details").location
+        let linkLine = try XCTUnwrap(first.lines.first { $0.range.contains(index) })
+        let linkGlyph = try XCTUnwrap(linkLine.glyphs.first { $0.range.contains(index) })
+        let linkPoint = first.convert(CGPoint(x: linkGlyph.frame.midX, y: linkGlyph.frame.midY), to: nil)
+        try mouse(.leftMouseDown, left, in: window)
+        try mouse(.leftMouseDragged, linkPoint, in: window)
+        try mouse(.leftMouseDragged, end, in: window)
+        try mouse(.leftMouseUp, end, in: window)
+        let expected = firstText.substring(from: wrapped.range.lowerBound).replacingOccurrences(of: "\u{fffc}", with: "$x^2$")
+        XCTAssertEqual(view.selectedText?.string, expected + "\n\nLast")
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        view.copySelection(to: board)
+        XCTAssertEqual(board.string(forType: .string), expected + "\n\nLast")
+        try mouse(.leftMouseDown, linkPoint, in: window)
+        try mouse(.leftMouseDragged, end, in: window)
+        try mouse(.leftMouseUp, end, in: window)
+        XCTAssertNil(link)
+        try mouse(.leftMouseDown, linkPoint, in: window)
+        try mouse(.leftMouseUp, linkPoint, in: window)
+        XCTAssertEqual(link?.host, "example.com")
+        XCTAssertNil(view.selectedText)
+    }
+
+    func testSelectPartOfLongProseAcrossLazyRowBreaks() async throws {
+        let paragraphs = (1...6).map { "Paragraph \($0). " + String(repeating: "One more sentence. ", count: 13) + "End." }
+        let (window, view) = try await host(paragraphs.joined(separator: "\n\n"), height: 1150)
+        let rows = view.selection.rows.allObjects.sorted { $0.content.block.id < $1.content.block.id }
+        XCTAssertEqual(rows.count, 3)
+        let first = try XCTUnwrap(rows.first)
+        let last = try XCTUnwrap(rows.last)
+        let firstLine = try XCTUnwrap(first.lines.first { $0.range.lowerBound == paragraphs[0].utf16.count + 2 })
+        let lastLine = try XCTUnwrap(last.lines.first { $0.range.upperBound == paragraphs[4].utf16.count })
+        let start = CGPoint(x: 60, y: first.convert(firstLine.frame, to: nil).midY)
+        let end = CGPoint(x: 900, y: last.convert(lastLine.frame, to: nil).midY)
+        try mouse(.leftMouseDown, start, in: window)
+        for i in 1...100 {
+            let t = CGFloat(i) / 100
+            let point = CGPoint(x: start.x + t * (end.x - start.x), y: start.y + t * (end.y - start.y))
+            try mouse(.leftMouseDragged, point, in: window)
+        }
+        try mouse(.leftMouseUp, end, in: window)
+        XCTAssertEqual(view.selectedText?.string, paragraphs[1...4].joined(separator: "\n\n"))
+    }
+}
